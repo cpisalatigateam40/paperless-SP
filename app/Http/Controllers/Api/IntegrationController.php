@@ -16,16 +16,88 @@ class IntegrationController extends Controller
     private const SHOWERING_PROCESS = 'Showering & Cooling Down';
 
     // =====================================================================
-    // METAL DETECTOR
+    // ENDPOINTS
     // =====================================================================
+    public function summary(Request $request)
+    {
+        return $this->respond($request, ['core_temp', 'metal_detector']);
+    }
+
+    public function coreTemp(Request $request)
+    {
+        return $this->respond($request, ['core_temp']);
+    }
+
     public function metalDetector(Request $request)
+    {
+        return $this->respond($request, ['metal_detector']);
+    }
+
+    // =====================================================================
+    // RESPONSE BUILDER
+    // =====================================================================
+    private function respond(Request $request, array $sections)
     {
         $validated = $this->validateFilters($request);
         [$from, $to] = $this->resolveRange($validated);
 
         $plantUuid = $validated['plant_uuid'] ?? null;
-        $area = $plantUuid ? Area::where('uuid', $plantUuid)->first() : null;
 
+        // semua plant (atau satu plant kalau plant_uuid dikirim), termasuk yang tanpa data
+        $areas = Area::when($plantUuid, fn ($q) => $q->where('uuid', $plantUuid))
+            ->orderBy('name')
+            ->get();
+
+        // [section => [area_uuid => [date => rows[]]]]
+        $collected = [];
+        if (in_array('core_temp', $sections, true)) {
+            $collected['core_temp'] = $this->collectCoreTemp($from, $to, $plantUuid);
+        }
+        if (in_array('metal_detector', $sections, true)) {
+            $collected['metal_detector'] = $this->collectMetalDetector($from, $to, $plantUuid);
+        }
+
+        $data = $areas->map(function ($area) use ($collected) {
+            $dates = collect($collected)
+                ->flatMap(fn ($perArea) => array_keys($perArea[$area->uuid] ?? []))
+                ->unique()
+                ->sort()
+                ->values();
+
+            $records = $dates->map(function ($date) use ($collected, $area) {
+                $record = ['date' => $date];
+
+                foreach ($collected as $section => $perArea) {
+                    $record[$section] = $perArea[$area->uuid][$date] ?? [];
+                }
+
+                return $record;
+            })->values();
+
+            return [
+                'plant'   => ['uuid' => $area->uuid, 'name' => $area->name],
+                'records' => $records,
+            ];
+        })->values();
+
+        return response()->json([
+            'success' => true,
+            'filters' => [
+                'date'       => $validated['date'] ?? null,
+                'start_date' => $validated['start_date'] ?? null,
+                'end_date'   => $validated['end_date'] ?? null,
+                'month'      => $validated['month'] ?? null,
+                'plant_uuid' => $plantUuid,
+            ],
+            'data' => $data,
+        ]);
+    }
+
+    // =====================================================================
+    // COLLECTORS
+    // =====================================================================
+    private function collectMetalDetector(Carbon $from, Carbon $to, ?string $plantUuid): array
+    {
         $reports = ReportMdProduct::withoutGlobalScope(UserAreaScope::class)
             ->when($plantUuid, fn ($q) => $q->where('area_uuid', $plantUuid))
             ->where(function ($q) {
@@ -33,7 +105,6 @@ class IntegrationController extends Controller
             })
             ->whereBetween('date', [$from->toDateString(), $to->toDateString()])
             ->with([
-                'area',
                 'details' => function ($q) {
                     $q->where('is_test_piece', false)
                       ->whereNotNull('product_uuid')
@@ -45,47 +116,30 @@ class IntegrationController extends Controller
             ->orderBy('date')
             ->get();
 
-        $data = $reports
-            ->groupBy(fn ($r) => Carbon::parse($r->date)->format('Y-m-d'))
-            ->map(function ($dayReports, $date) {
-                $rows = [];
+        $out = [];
 
-                foreach ($dayReports as $report) {
-                    foreach ($report->details as $detail) {
-                        $rows[] = [
-                            'product_uuid'    => $detail->product_uuid,
-                            'product'         => $detail->product?->product_name,
-                            'weight_grams'    => $detail->gramase !== null ? (float) $detail->gramase : null,
-                            'production_code' => $detail->production_code,
-                            'fe'              => $this->positionsFor($detail, 'fe'),
-                            'nfe'             => $this->positionsFor($detail, 'nfe'),
-                            'sus'             => $this->positionsFor($detail, 'sus'),
-                            'status'          => $detail->status ? '1' : '0',
-                        ];
-                    }
-                }
+        foreach ($reports as $report) {
+            $date = Carbon::parse($report->date)->format('Y-m-d');
 
-                return [
-                    'date'           => $date,
-                    'metal_detector' => $rows,
+            foreach ($report->details as $detail) {
+                $out[$report->area_uuid][$date][] = [
+                    'product_uuid'    => $detail->product_uuid,
+                    'product'         => $detail->product?->product_name,
+                    'weight_grams'    => $detail->gramase !== null ? (float) $detail->gramase : null,
+                    'production_code' => $detail->production_code,
+                    'fe'              => $this->positionsFor($detail, 'fe'),
+                    'nfe'             => $this->positionsFor($detail, 'nfe'),
+                    'sus'             => $this->positionsFor($detail, 'sus'),
+                    'status'          => $detail->status ? 'PASS' : 'FAIL',
                 ];
-            })
-            ->values();
+            }
+        }
 
-        return $this->respond($validated, $area, $data);
+        return $out;
     }
 
-    // =====================================================================
-    // CORE TEMP (Smoke House)
-    // =====================================================================
-    public function coreTemp(Request $request)
+    private function collectCoreTemp(Carbon $from, Carbon $to, ?string $plantUuid): array
     {
-        $validated = $this->validateFilters($request);
-        [$from, $to] = $this->resolveRange($validated);
-
-        $plantUuid = $validated['plant_uuid'] ?? null;
-        $area = $plantUuid ? Area::where('uuid', $plantUuid)->first() : null;
-
         $reports = ReportSmokeHouse::withoutGlobalScope(UserAreaScope::class)
             ->when($plantUuid, fn ($q) => $q->where('area_uuid', $plantUuid))
             ->where(function ($q) {
@@ -94,7 +148,6 @@ class IntegrationController extends Controller
             ->whereDate('date', '>=', $from->toDateString())
             ->whereDate('date', '<=', $to->toDateString())
             ->with([
-                'area',
                 'details' => fn ($q) => $q->orderBy('start_process'),
                 'details.product' => fn ($q) => $q->withoutGlobalScope(UserAreaScope::class),
                 'details.steps',
@@ -102,74 +155,46 @@ class IntegrationController extends Controller
             ->orderBy('date')
             ->get();
 
-        $data = $reports
-            ->groupBy(fn ($r) => Carbon::parse($r->date)->format('Y-m-d'))
-            ->map(function ($dayReports, $date) {
-                $rows = [];
+        $out = [];
 
-                foreach ($dayReports as $report) {
-                    foreach ($report->details as $detail) {
-                        // step cooking terakhir yang actual_ct-nya terisi
-                        // (step Showering & Cooling Down tidak ikut)
-                        $step = $detail->steps
-                            ->filter(fn ($s) =>
-                                $s->process_name !== self::SHOWERING_PROCESS
-                                && $s->actual_ct !== null
-                                && trim((string) $s->actual_ct) !== ''
-                            )
-                            ->last();
+        foreach ($reports as $report) {
+            $date = Carbon::parse($report->date)->format('Y-m-d');
 
-                        if (!$step) {
-                            continue;
-                        }
+            foreach ($report->details as $detail) {
+                // step terakhir (selain Showering & Cooling Down) yang actual_ct-nya terisi
+                $step = $detail->steps
+                    ->filter(fn ($s) =>
+                        $s->process_name !== self::SHOWERING_PROCESS
+                        && $s->actual_ct !== null
+                        && trim((string) $s->actual_ct) !== ''
+                    )
+                    ->last();
 
-                        $actual = $this->toFloat($step->actual_ct);
-                        [$lower, $upper] = $this->parseLimit($step->setting_ct);
-
-                        $rows[] = [
-                            'product_uuid'    => $detail->product_uuid,
-                            'product'         => $detail->product?->product_name,
-                            'production_code' => $detail->production_code,
-                            'upper_temp'      => $upper,
-                            'lower_temp'      => $lower,
-                            'actual_temp'     => $actual,
-                            'is_within_limit' => $this->withinLimit($actual, $lower, $upper),
-                        ];
-                    }
+                if (!$step) {
+                    continue;
                 }
 
-                return [
-                    'date'      => $date,
-                    'core_temp' => $rows,
+                $actual = $this->toFloat($step->actual_ct);
+                [$lower, $upper] = $this->parseLimit($step->setting_ct);
+
+                $out[$report->area_uuid][$date][] = [
+                    'product_uuid'    => $detail->product_uuid,
+                    'product'         => $detail->product?->product_name,
+                    'production_code' => $detail->production_code,
+                    'upper_temp'      => $upper,
+                    'lower_temp'      => $lower,
+                    'actual_temp'     => $actual,
+                    'is_within_limit' => $this->withinLimit($actual, $lower, $upper),
                 ];
-            })
-            ->values();
+            }
+        }
 
-        return $this->respond($validated, $area, $data);
+        return $out;
     }
 
     // =====================================================================
-    // SHARED HELPERS
+    // FILTER HELPERS
     // =====================================================================
-    private function respond(array $validated, ?Area $area, $data)
-    {
-        return response()->json([
-            'success' => true,
-            'filters' => [
-                'date'       => $validated['date'] ?? null,
-                'start_date' => $validated['start_date'] ?? null,
-                'end_date'   => $validated['end_date'] ?? null,
-                'month'      => $validated['month'] ?? null,
-                'plant_uuid' => $validated['plant_uuid'] ?? null,
-            ],
-            'plant' => $area ? [
-                'uuid' => $area->uuid,
-                'name' => $area->name,
-            ] : null,
-            'data' => $data,
-        ]);
-    }
-
     private function validateFilters(Request $request): array
     {
         return $request->validate([
@@ -209,11 +234,9 @@ class IntegrationController extends Controller
         return [$from, $to];
     }
 
-    // ---------------- metal detector helpers ----------------
-
-    /**
-     * Ubah positions (specimen + position + status) jadi {front, middle, back}.
-     */
+    // =====================================================================
+    // METAL DETECTOR HELPERS
+    // =====================================================================
     private function positionsFor($detail, string $specimenKey): array
     {
         $result = ['front' => null, 'middle' => null, 'back' => null];
@@ -225,7 +248,7 @@ class IntegrationController extends Controller
 
             $position = $this->normalizePosition($pos->position);
             if ($position) {
-                $result[$position] = $pos->status ? 1 : 0;
+                $result[$position] = (bool) $pos->status;
             }
         }
 
@@ -237,11 +260,8 @@ class IntegrationController extends Controller
         $v = preg_replace('/[^a-z0-9]/', '', strtolower((string) $value));
 
         return match (true) {
-            // non_fe_2mm -> nonfe2mm (cek duluan, karena juga mengandung "fe")
             str_starts_with($v, 'nonfe'), str_starts_with($v, 'nfe') => 'nfe',
-            // fe_1_5mm -> fe15mm
             str_starts_with($v, 'fe')                                => 'fe',
-            // sus_2_5mm -> sus25mm
             str_starts_with($v, 'sus')                               => 'sus',
             default                                                  => null,
         };
@@ -257,8 +277,9 @@ class IntegrationController extends Controller
         };
     }
 
-    // ---------------- core temp helpers ----------------
-
+    // =====================================================================
+    // CORE TEMP HELPERS
+    // =====================================================================
     private function toFloat($value): ?float
     {
         if ($value === null || trim((string) $value) === '') {

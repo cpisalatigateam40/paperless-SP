@@ -9,14 +9,14 @@ class ApiKeyAuth
 {
     public function handle(Request $request, Closure $next)
     {
-        $key = (string) $request->header('X-API-KEY', '');
+        $token = (string) $request->bearerToken();
         $expected = (string) config('services.integration.api_key');
 
-        if ($expected === '' || ! hash_equals($expected, $key)) {
+        if ($expected === '' || $token === '' || ! hash_equals($expected, $token)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Unauthorized.',
-            ], 401);
+            ], 401)->header('WWW-Authenticate', 'Bearer');
         }
 
         return $next($request);
