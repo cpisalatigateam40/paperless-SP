@@ -1,0 +1,334 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\Area;
+use App\Models\ReportMdProduct;
+use App\Models\ReportSmokeHouse;
+use App\Scopes\UserAreaScope;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
+
+class IntegrationController extends Controller
+{
+    private const SHOWERING_PROCESS = 'Showering & Cooling Down';
+
+    // =====================================================================
+    // ENDPOINTS
+    // =====================================================================
+    public function summary(Request $request)
+    {
+        return $this->respond($request, ['core_temp', 'metal_detector']);
+    }
+
+    public function coreTemp(Request $request)
+    {
+        return $this->respond($request, ['core_temp']);
+    }
+
+    public function metalDetector(Request $request)
+    {
+        return $this->respond($request, ['metal_detector']);
+    }
+
+    // =====================================================================
+    // RESPONSE BUILDER
+    // =====================================================================
+    private function respond(Request $request, array $sections)
+    {
+        $validated = $this->validateFilters($request);
+        [$from, $to] = $this->resolveRange($validated);
+
+        $plantUuid = $validated['plant_uuid'] ?? null;
+
+        // semua plant (atau satu plant kalau plant_uuid dikirim), termasuk yang tanpa data
+        $areas = Area::when($plantUuid, fn ($q) => $q->where('uuid', $plantUuid))
+            ->orderBy('name')
+            ->get();
+
+        // [section => [area_uuid => [date => rows[]]]]
+        $collected = [];
+        if (in_array('core_temp', $sections, true)) {
+            $collected['core_temp'] = $this->collectCoreTemp($from, $to, $plantUuid);
+        }
+        if (in_array('metal_detector', $sections, true)) {
+            $collected['metal_detector'] = $this->collectMetalDetector($from, $to, $plantUuid);
+        }
+
+        $data = $areas->map(function ($area) use ($collected) {
+            $dates = collect($collected)
+                ->flatMap(fn ($perArea) => array_keys($perArea[$area->uuid] ?? []))
+                ->unique()
+                ->sort()
+                ->values();
+
+            $records = $dates->map(function ($date) use ($collected, $area) {
+                $record = ['date' => $date];
+
+                foreach ($collected as $section => $perArea) {
+                    $record[$section] = $perArea[$area->uuid][$date] ?? [];
+                }
+
+                return $record;
+            })->values();
+
+            return [
+                'plant'   => ['uuid' => $area->uuid, 'name' => $area->name],
+                'records' => $records,
+            ];
+        })->values();
+
+        return response()->json([
+            'success' => true,
+            'filters' => [
+                'date'       => $validated['date'] ?? null,
+                'start_date' => $validated['start_date'] ?? null,
+                'end_date'   => $validated['end_date'] ?? null,
+                'month'      => $validated['month'] ?? null,
+                'plant_uuid' => $plantUuid,
+            ],
+            'data' => $data,
+        ]);
+    }
+
+    // =====================================================================
+    // COLLECTORS
+    // =====================================================================
+    private function collectMetalDetector(Carbon $from, Carbon $to, ?string $plantUuid): array
+    {
+        $reports = ReportMdProduct::withoutGlobalScope(UserAreaScope::class)
+            ->when($plantUuid, fn ($q) => $q->where('area_uuid', $plantUuid))
+            ->where(function ($q) {
+                $q->where('is_audit', false)->orWhereNull('is_audit');
+            })
+            ->whereBetween('date', [$from->toDateString(), $to->toDateString()])
+            ->with([
+                'details' => function ($q) {
+                    $q->where('is_test_piece', false)
+                      ->whereNotNull('product_uuid')
+                      ->orderBy('time');
+                },
+                'details.product' => fn ($q) => $q->withoutGlobalScope(UserAreaScope::class),
+                'details.positions',
+            ])
+            ->orderBy('date')
+            ->get();
+
+        $out = [];
+
+        foreach ($reports as $report) {
+            $date = Carbon::parse($report->date)->format('Y-m-d');
+
+            foreach ($report->details as $detail) {
+                $out[$report->area_uuid][$date][] = [
+                    'product_uuid'    => $detail->product_uuid,
+                    'product'         => $detail->product?->product_name,
+                    'weight_grams'    => $detail->gramase !== null ? (float) $detail->gramase : null,
+                    'production_code' => $detail->production_code,
+                    'fe'              => $this->positionsFor($detail, 'fe'),
+                    'nfe'             => $this->positionsFor($detail, 'nfe'),
+                    'sus'             => $this->positionsFor($detail, 'sus'),
+                    'status'          => $detail->status ? 'PASS' : 'FAIL',
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    private function collectCoreTemp(Carbon $from, Carbon $to, ?string $plantUuid): array
+    {
+        $reports = ReportSmokeHouse::withoutGlobalScope(UserAreaScope::class)
+            ->when($plantUuid, fn ($q) => $q->where('area_uuid', $plantUuid))
+            ->where(function ($q) {
+                $q->where('is_audit', false)->orWhereNull('is_audit');
+            })
+            ->whereDate('date', '>=', $from->toDateString())
+            ->whereDate('date', '<=', $to->toDateString())
+            ->with([
+                'details' => fn ($q) => $q->orderBy('start_process'),
+                'details.product' => fn ($q) => $q->withoutGlobalScope(UserAreaScope::class),
+                'details.steps',
+            ])
+            ->orderBy('date')
+            ->get();
+
+        $out = [];
+
+        foreach ($reports as $report) {
+            $date = Carbon::parse($report->date)->format('Y-m-d');
+
+            foreach ($report->details as $detail) {
+                // step terakhir (selain Showering & Cooling Down) yang actual_ct-nya terisi
+                $step = $detail->steps
+                    ->filter(fn ($s) =>
+                        $s->process_name !== self::SHOWERING_PROCESS
+                        && $s->actual_ct !== null
+                        && trim((string) $s->actual_ct) !== ''
+                    )
+                    ->last();
+
+                if (!$step) {
+                    continue;
+                }
+
+                $actual = $this->toFloat($step->actual_ct);
+                [$lower, $upper] = $this->parseLimit($step->setting_ct);
+
+                $out[$report->area_uuid][$date][] = [
+                    'product_uuid'    => $detail->product_uuid,
+                    'product'         => $detail->product?->product_name,
+                    'production_code' => $detail->production_code,
+                    'upper_temp'      => $upper,
+                    'lower_temp'      => $lower,
+                    'actual_temp'     => $actual,
+                    'is_within_limit' => $this->withinLimit($actual, $lower, $upper),
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    // =====================================================================
+    // FILTER HELPERS
+    // =====================================================================
+    private function validateFilters(Request $request): array
+    {
+        return $request->validate([
+            'plant_uuid' => 'nullable|exists:areas,uuid',
+            'date'       => 'nullable|date_format:Y-m-d',
+            'start_date' => 'nullable|date_format:Y-m-d',
+            'end_date'   => 'nullable|date_format:Y-m-d|after_or_equal:start_date',
+            'month'      => 'nullable|date_format:Y-m',
+        ]);
+    }
+
+    /**
+     * Prioritas: date > start_date+end_date > month > bulan berjalan.
+     * Maksimal rentang 31 hari.
+     */
+    private function resolveRange(array $validated): array
+    {
+        if (!empty($validated['date'])) {
+            $from = $to = Carbon::parse($validated['date'])->startOfDay();
+        } elseif (!empty($validated['start_date']) && !empty($validated['end_date'])) {
+            $from = Carbon::parse($validated['start_date'])->startOfDay();
+            $to   = Carbon::parse($validated['end_date'])->startOfDay();
+        } else {
+            $base = !empty($validated['month'])
+                ? Carbon::createFromFormat('Y-m', $validated['month'])
+                : now();
+            $from = $base->copy()->startOfMonth();
+            $to   = $base->copy()->endOfMonth()->startOfDay();
+        }
+
+        if ($from->diffInDays($to) > 31) {
+            throw ValidationException::withMessages([
+                'range' => 'Rentang tanggal maksimal 31 hari.',
+            ]);
+        }
+
+        return [$from, $to];
+    }
+
+    // =====================================================================
+    // METAL DETECTOR HELPERS
+    // =====================================================================
+    private function positionsFor($detail, string $specimenKey): array
+    {
+        $result = ['front' => null, 'middle' => null, 'back' => null];
+
+        foreach ($detail->positions as $pos) {
+            if ($this->normalizeSpecimen($pos->specimen) !== $specimenKey) {
+                continue;
+            }
+
+            $position = $this->normalizePosition($pos->position);
+            if ($position) {
+                $result[$position] = (bool) $pos->status;
+            }
+        }
+
+        return $result;
+    }
+
+    private function normalizeSpecimen(?string $value): ?string
+    {
+        $v = preg_replace('/[^a-z0-9]/', '', strtolower((string) $value));
+
+        return match (true) {
+            str_starts_with($v, 'nonfe'), str_starts_with($v, 'nfe') => 'nfe',
+            str_starts_with($v, 'fe')                                => 'fe',
+            str_starts_with($v, 'sus')                               => 'sus',
+            default                                                  => null,
+        };
+    }
+
+    private function normalizePosition(?string $value): ?string
+    {
+        return match (strtolower(trim((string) $value))) {
+            'd', 'front', 'depan'     => 'front',
+            't', 'middle', 'tengah'   => 'middle',
+            'b', 'back', 'belakang'   => 'back',
+            default                   => null, // 'dl' dan lainnya diabaikan
+        };
+    }
+
+    // =====================================================================
+    // CORE TEMP HELPERS
+    // =====================================================================
+    private function toFloat($value): ?float
+    {
+        if ($value === null || trim((string) $value) === '') {
+            return null;
+        }
+
+        $v = str_replace(',', '.', trim((string) $value));
+
+        return is_numeric($v) ? (float) $v : null;
+    }
+
+    /**
+     * "81.00-84.00" => [81, 84]; "80 ± 2" => [78, 82]; "72" => [72, null] (minimum)
+     * return [lower, upper]
+     */
+    private function parseLimit($setting): array
+    {
+        $std = (string) $setting;
+        $num = '\d+(?:[.,]\d+)?';
+
+        if (preg_match("/({$num})\s*(?:±|\+\/-|\+-)\s*({$num})/u", $std, $m)) {
+            $a = (float) str_replace(',', '.', $m[1]);
+            $b = (float) str_replace(',', '.', $m[2]);
+
+            return [$a - $b, $a + $b];
+        }
+
+        preg_match_all("/{$num}/", $std, $m);
+        $nums = array_map(fn ($n) => (float) str_replace(',', '.', $n), $m[0]);
+
+        return match (count($nums)) {
+            0       => [null, null],
+            1       => [$nums[0], null],
+            default => [min($nums[0], $nums[1]), max($nums[0], $nums[1])],
+        };
+    }
+
+    private function withinLimit(?float $actual, ?float $lower, ?float $upper): ?bool
+    {
+        if ($actual === null || ($lower === null && $upper === null)) {
+            return null;
+        }
+        if ($lower !== null && $actual < $lower - 0.0001) {
+            return false;
+        }
+        if ($upper !== null && $actual > $upper + 0.0001) {
+            return false;
+        }
+
+        return true;
+    }
+}
