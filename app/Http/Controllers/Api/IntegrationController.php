@@ -42,19 +42,31 @@ class IntegrationController extends Controller
         [$from, $to] = $this->resolveRange($validated);
 
         $plantUuid = $validated['plant_uuid'] ?? null;
+        $plantName = isset($validated['plant_name']) ? trim($validated['plant_name']) : null;
 
-        // semua plant (atau satu plant kalau plant_uuid dikirim), termasuk yang tanpa data
-        $areas = Area::when($plantUuid, fn ($q) => $q->where('uuid', $plantUuid))
+        // semua plant, atau dipersempit lewat plant_uuid dan/atau plant_name
+        $areas = Area::query()
+            ->when($plantUuid, fn ($q) => $q->where('uuid', $plantUuid))
+            ->when($plantName, fn ($q) => $q->whereRaw('LOWER(name) = ?', [mb_strtolower($plantName)]))
             ->orderBy('name')
             ->get();
+
+        if ($plantName && $areas->isEmpty()) {
+            throw ValidationException::withMessages([
+                'plant_name' => 'Plant dengan nama tersebut tidak ditemukan.',
+            ]);
+        }
+
+        // null = tidak dibatasi plant
+        $areaUuids = ($plantUuid || $plantName) ? $areas->pluck('uuid')->all() : null;
 
         // [section => [area_uuid => [date => rows[]]]]
         $collected = [];
         if (in_array('core_temp', $sections, true)) {
-            $collected['core_temp'] = $this->collectCoreTemp($from, $to, $plantUuid);
+            $collected['core_temp'] = $this->collectCoreTemp($from, $to, $areaUuids);
         }
         if (in_array('metal_detector', $sections, true)) {
-            $collected['metal_detector'] = $this->collectMetalDetector($from, $to, $plantUuid);
+            $collected['metal_detector'] = $this->collectMetalDetector($from, $to, $areaUuids);
         }
 
         $data = $areas->map(function ($area) use ($collected) {
@@ -88,6 +100,7 @@ class IntegrationController extends Controller
                 'end_date'   => $validated['end_date'] ?? null,
                 'month'      => $validated['month'] ?? null,
                 'plant_uuid' => $plantUuid,
+                'plant_name' => $plantName,
             ],
             'data' => $data,
         ]);
@@ -96,10 +109,10 @@ class IntegrationController extends Controller
     // =====================================================================
     // COLLECTORS
     // =====================================================================
-    private function collectMetalDetector(Carbon $from, Carbon $to, ?string $plantUuid): array
+    private function collectMetalDetector(Carbon $from, Carbon $to, ?array $areaUuids): array
     {
         $reports = ReportMdProduct::withoutGlobalScope(UserAreaScope::class)
-            ->when($plantUuid, fn ($q) => $q->where('area_uuid', $plantUuid))
+            ->when($areaUuids, fn ($q) => $q->whereIn('area_uuid', $areaUuids))
             ->where(function ($q) {
                 $q->where('is_audit', false)->orWhereNull('is_audit');
             })
@@ -138,10 +151,10 @@ class IntegrationController extends Controller
         return $out;
     }
 
-    private function collectCoreTemp(Carbon $from, Carbon $to, ?string $plantUuid): array
+    private function collectCoreTemp(Carbon $from, Carbon $to, ?array $areaUuids): array
     {
         $reports = ReportSmokeHouse::withoutGlobalScope(UserAreaScope::class)
-            ->when($plantUuid, fn ($q) => $q->where('area_uuid', $plantUuid))
+            ->when($areaUuids, fn ($q) => $q->whereIn('area_uuid', $areaUuids))
             ->where(function ($q) {
                 $q->where('is_audit', false)->orWhereNull('is_audit');
             })
@@ -199,6 +212,7 @@ class IntegrationController extends Controller
     {
         return $request->validate([
             'plant_uuid' => 'nullable|exists:areas,uuid',
+            'plant_name' => 'nullable|string|max:100',
             'date'       => 'nullable|date_format:Y-m-d',
             'start_date' => 'nullable|date_format:Y-m-d',
             'end_date'   => 'nullable|date_format:Y-m-d|after_or_equal:start_date',
