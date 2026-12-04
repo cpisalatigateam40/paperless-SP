@@ -10,6 +10,7 @@ use App\Scopes\UserAreaScope;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use App\Models\DetailMdProduct;
 
 class IntegrationController extends Controller
 {
@@ -31,6 +32,96 @@ class IntegrationController extends Controller
     public function metalDetector(Request $request)
     {
         return $this->respond($request, ['metal_detector']);
+    }
+
+    public function statistics(Request $request)
+    {
+        $validated = $this->validateFilters($request);
+        [$from, $to] = $this->resolveRange($validated);
+
+        $plantUuid = $validated['plant_uuid'] ?? null;
+        $plantName = isset($validated['plant_name']) ? trim($validated['plant_name']) : null;
+
+        $areas = Area::query()
+            ->when($plantUuid, fn ($q) => $q->where('uuid', $plantUuid))
+            ->when($plantName, fn ($q) => $q->whereRaw('LOWER(name) = ?', [mb_strtolower($plantName)]))
+            ->orderBy('name')
+            ->get();
+
+        if ($plantName && $areas->isEmpty()) {
+            throw ValidationException::withMessages([
+                'plant_name' => 'Plant dengan nama tersebut tidak ditemukan.',
+            ]);
+        }
+
+        $areaUuids = ($plantUuid || $plantName) ? $areas->pluck('uuid')->all() : null;
+
+        // [area_uuid => ['total' => n, 'pass' => n, 'fail' => n]]
+        $counts = $this->countMetalDetector($from, $to, $areaUuids);
+
+        $data = $areas->map(function ($area) use ($counts) {
+            $c     = $counts[$area->uuid] ?? ['total' => 0, 'pass' => 0, 'fail' => 0];
+            $total = $c['total'];
+
+            return [
+                'plant' => ['uuid' => $area->uuid, 'name' => $area->name],
+                'metal_detector' => [
+                    'total'           => $total,
+                    'pass'            => $c['pass'],
+                    'fail'            => $c['fail'],
+                    'pass_percentage' => $total > 0 ? round($c['pass'] / $total * 100, 2) : null,
+                    'fail_percentage' => $total > 0 ? round($c['fail'] / $total * 100, 2) : null,
+                ],
+            ];
+        })->values();
+
+        return response()->json([
+            'success' => true,
+            'filters' => [
+                'date'       => $validated['date'] ?? null,
+                'start_date' => $validated['start_date'] ?? null,
+                'end_date'   => $validated['end_date'] ?? null,
+                'month'      => $validated['month'] ?? null,
+                'plant_uuid' => $plantUuid,
+            ],
+            'data' => $data,
+        ]);
+    }
+
+    private function countMetalDetector(Carbon $from, Carbon $to, ?array $areaUuids): array
+    {
+        $rows = DetailMdProduct::query()
+            ->join('report_md_products as r', 'r.uuid', '=', 'detail_md_products.report_uuid')
+            ->when($areaUuids, fn ($q) => $q->whereIn('r.area_uuid', $areaUuids))
+            ->where(function ($q) {
+                $q->where('r.is_audit', false)->orWhereNull('r.is_audit');
+            })
+            ->whereDate('r.date', '>=', $from->toDateString())
+            ->whereDate('r.date', '<=', $to->toDateString())
+            // test piece tidak dihitung (konsisten dengan endpoint metal-detector)
+            ->where(function ($q) {
+                $q->where('detail_md_products.is_test_piece', false)
+                ->orWhereNull('detail_md_products.is_test_piece');
+            })
+            ->whereNotNull('detail_md_products.product_uuid')
+            ->groupBy('r.area_uuid')
+            ->selectRaw('r.area_uuid, COUNT(*) as total, SUM(CASE WHEN detail_md_products.status = 1 THEN 1 ELSE 0 END) as pass_count')
+            ->get();
+
+        $out = [];
+
+        foreach ($rows as $row) {
+            $total = (int) $row->total;
+            $pass  = (int) $row->pass_count;
+
+            $out[$row->area_uuid] = [
+                'total' => $total,
+                'pass'  => $pass,
+                'fail'  => $total - $pass,
+            ];
+        }
+
+        return $out;
     }
 
     // =====================================================================

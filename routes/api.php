@@ -15,4 +15,5 @@ Route::prefix('integration')
         Route::get('/summary', 'summary');    
         Route::get('/metal-detector', 'metalDetector');
         Route::get('/core-temp', 'coreTemp');
+        Route::get('/metal-detector/statistics', 'statistics');
     });
