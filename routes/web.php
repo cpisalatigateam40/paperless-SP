@@ -1448,6 +1448,7 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/copy-to-audit/{uuid}', 'copyToAudit')->name('copy-to-audit');
             Route::post('/auto-audit/{uuid}', 'autoNormalizeAudit')->name('auto-audit');
             Route::post('/bulk-auto-audit', 'bulkAutoNormalizeAudit')->name('bulk-auto-audit');
+            Route::get('/prod-code-options', 'getProdCodeOptions')->name('getProdCodeOptions');
             Route::delete('/{uuid}', 'destroy')->name('destroy');
             Route::get('/add-detail/{reportUuid}', 'addDetail')->name('add_detail');
             Route::post('/add-detail/{reportUuid}', 'storeDetail')->name('store_detail');

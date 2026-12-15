@@ -52,4 +52,9 @@ class DetailRmArrival extends Model implements Auditable
     {
         return $this->belongsTo(Premix::class, 'material_uuid', 'uuid');
     }
+
+    public function usedInProduction()
+    {
+        return $this->morphMany(ItemDetailProd::class, 'source', 'source_type', 'source_uuid', 'uuid');
+    }
 }

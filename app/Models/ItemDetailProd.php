@@ -24,7 +24,9 @@ class ItemDetailProd extends Model implements Auditable
         'temperature',
         'material_name',
         'material_type',
-        'keterangan'
+        'keterangan',
+        'source_type',
+        'source_uuid',
     ];
 
     protected $auditEvents = [
@@ -36,6 +38,11 @@ class ItemDetailProd extends Model implements Auditable
         static::creating(function ($model) {
             $model->uuid = (string) Str::uuid();
         });
+    }
+
+    public function source()
+    {
+        return $this->morphTo('source', 'source_type', 'source_uuid', 'uuid');
     }
 
     public function detail()

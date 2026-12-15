@@ -27,6 +27,7 @@
             <form method="POST" action="{{ route('report_rm_arrivals.update', $report->uuid) }}">
                 @csrf
                 @method('PUT')
+                <input type="hidden" name="details_submitted" value="1">
 
                 <div class="row mb-3">
                     <div class="col-md-6">
@@ -62,6 +63,7 @@
                 <div id="detail-container">
                     @foreach($report->details as $i => $detail)
                     <div class="detail-row detail-item p-3 border rounded bg-light" style="margin-bottom: 7rem;">
+                        <input type="hidden" name="details[{{ $i }}][uuid]" value="{{ $detail->uuid }}">
                         <div class="d-flex justify-content-between align-items-center mb-3">
                             <strong>Pemeriksaan #<span class="detail-number">{{ $loop->iteration }}</span></strong>
                             <button type="button" class="btn btn-sm btn-danger btn-remove-detail">

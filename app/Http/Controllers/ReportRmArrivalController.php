@@ -7,6 +7,7 @@ use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Auth;
 use App\Models\ReportRmArrival;
 use App\Models\DetailRmArrival;
+use App\Models\ItemDetailProd;
 use App\Models\Area;
 use App\Models\Section;
 use App\Models\RawMaterial;
@@ -23,6 +24,7 @@ use App\Traits\HasBulkPdfExport;
 use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
 use App\Http\Controllers\Traits\HasExcelImport;
+use Illuminate\Support\Facades\DB;
 
 class ReportRmArrivalController extends Controller
 {
@@ -342,9 +344,13 @@ class ReportRmArrivalController extends Controller
     {
         $report = ReportRmArrival::where('uuid', $uuid)->firstOrFail();
 
-        DetailRmArrival::where('report_uuid', $report->uuid)->delete();
+        DB::transaction(function () use ($report) {
+            $uuids = DetailRmArrival::where('report_uuid', $report->uuid)->pluck('uuid')->all();
+            $this->abortIfUsedInProduction($uuids);
 
-        $report->delete();
+            DetailRmArrival::where('report_uuid', $report->uuid)->delete();
+            $report->delete();
+        });
 
         return redirect()->route('report_rm_arrivals.index')
             ->with('success', 'Laporan berhasil dihapus.');
@@ -505,67 +511,85 @@ class ReportRmArrivalController extends Controller
 
     public function update(Request $request, $uuid)
     {
-        // 1️⃣ Ambil data header
         $report = ReportRmArrival::where('uuid', $uuid)->firstOrFail();
 
-        // 2️⃣ Update header
-        $report->update([
-            'section_uuid' => $request->section_uuid,
-            'date' => $request->date,
-            'shift' => $request->shift,
-            'updated_by' => Auth::user()->name,
-            'notes' => $request->notes,
-        ]);
+        DB::transaction(function () use ($request, $report) {
+            $report->update([
+                'section_uuid' => $request->section_uuid,
+                'date'         => $request->date,
+                'shift'        => $request->shift,
+                'notes'        => $request->notes,
+            ]);
 
-        // 3️⃣ Hapus semua detail lama
-        DetailRmArrival::where('report_uuid', $report->uuid)->delete();
+            // hanya baris milik report ini yang boleh di-update
+            $existing = DetailRmArrival::where('report_uuid', $report->uuid)->get()->keyBy('uuid');
+            $kept = [];
 
-        foreach ($request->input('details', []) as $detail) {
+            foreach ($request->input('details', []) as $detail) {
+                $isRaw = ($detail['material_type'] ?? 'raw') === 'raw';
 
-            $data = [
-                'uuid' => Str::uuid(),
-                'report_uuid' => $report->uuid,
+                $data = [
+                    'material_uuid'       => $detail['material_uuid'],
+                    'material_type'       => $detail['material_type'] ?? 'raw',
+                    'raw_material_uuid'   => $isRaw ? $detail['material_uuid'] : null,
+                    'supplier'            => isset($detail['supplier']) ? implode(',', $detail['supplier']) : null,
+                    'rm_condition'        => $detail['rm_condition'],
+                    'production_code'     => $detail['production_code'] ?? null,
+                    'time'                => $detail['time'],
+                    'temperature'         => $detail['temperature'],
+                    'packaging_condition' => $detail['packaging_condition'],
+                    'sensory_appearance'  => $detail['sensory_appearance'],
+                    'sensory_aroma'       => $detail['sensory_aroma'],
+                    'sensory_color'       => $detail['sensory_color'],
+                    'contamination'       => $detail['contamination'],
+                    'problem'             => $detail['problem'] ?? null,
+                    'corrective_action'   => $detail['corrective_action'] ?? null,
+                    'status'              => $detail['status'] ?? null,
+                ];
 
-                // kolom baru
-                'material_uuid' => $detail['material_uuid'],
-                'material_type' => $detail['material_type'] ?? 'raw',
+                $row = !empty($detail['uuid']) ? $existing->get($detail['uuid']) : null;
 
-                'supplier' => isset($detail['supplier'])
-                    ? implode(',', $detail['supplier'])
-                    : null,
+                if ($row) {
+                    $row->update($data);
+                } else {
+                    $row = DetailRmArrival::create($data + [
+                        'uuid'        => (string) Str::uuid(),
+                        'report_uuid' => $report->uuid,
+                    ]);
+                }
 
-                'rm_condition' => $detail['rm_condition'],
-                'production_code' => $detail['production_code'] ?? null,
-                'time' => $detail['time'],
-                'temperature' => $detail['temperature'],
-                'packaging_condition' => $detail['packaging_condition'],
-                'sensory_appearance' => $detail['sensory_appearance'],
-                'sensory_aroma' => $detail['sensory_aroma'],
-                'sensory_color' => $detail['sensory_color'],
-                'contamination' => $detail['contamination'],
-                'problem' => $detail['problem'] ?? null,
-                'corrective_action' => $detail['corrective_action'] ?? null,
-                'status' => $detail['status'] ?? null,
-            ];
-
-            /**
-             * RAW → isi FK lama
-             * PREMIX → biarkan NULL
-             */
-            if (($detail['material_type'] ?? 'raw') === 'raw') {
-                $data['raw_material_uuid'] = $detail['material_uuid'];
+                $kept[] = $row->uuid;
             }
 
-            DetailRmArrival::create($data);
-        }
+            // baris yang dibuang user dari form
+            if ($request->boolean('details_submitted')) {
+                $removed = $existing->keys()->diff($kept)->values();
 
-        // 5️⃣ Redirect dengan notifikasi sukses
+                if ($removed->isNotEmpty()) {
+                    $this->abortIfUsedInProduction($removed->all());
+                    DetailRmArrival::whereIn('uuid', $removed)->delete();
+                }
+            }
+        });
+
         return redirect()
-        ->route($report->is_audit ? 'report_rm_arrivals.audit' : 'report_rm_arrivals.index')
-        ->with('success', $report->is_audit
-            ? 'Data audit berhasil diperbarui.'
-            : 'Data berhasil diperbarui.');
+            ->route($report->is_audit ? 'report_rm_arrivals.audit' : 'report_rm_arrivals.index')
+            ->with('success', $report->is_audit ? 'Data audit berhasil diperbarui.' : 'Data berhasil diperbarui.');
+    }
+
+    private function abortIfUsedInProduction(array $detailUuids): void
+    {
+        $used = ItemDetailProd::where('source_type', 'rm_arrival')
+            ->whereIn('source_uuid', $detailUuids)
+            ->whereHas('detail.report', fn ($q) => $q->where('is_audit', false))
+            ->count();
+
+        if ($used > 0) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'details' => 'Ada baris bahan yang sudah dipakai di Verifikasi Mixing/Chopping (QM 03) dan tidak bisa dihapus.',
+            ]);
         }
+    }
 
     public function productionCodes(Request $request)
     {

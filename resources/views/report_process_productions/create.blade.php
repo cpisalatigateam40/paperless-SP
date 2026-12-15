@@ -90,8 +90,6 @@
                     {{-- Diisi otomatis via JS --}}
                 </div>
 
-                <datalist id="prod-code-list"></datalist>
-
                 <h5 class="mt-4 font-weight-bold">Hasil Proses</h5>
                 <div class="row mb-4">
                     <div class="col-md-6">
@@ -402,7 +400,10 @@ document.getElementById('formula-select').addEventListener('change', function() 
                         </select>
                     </div>
                     <div class="col-md-4 mb-3">
-                        <input type="text" name="prod_code[${fm.uuid}]" class="form-control" list="prod-code-list" placeholder="Kode Produksi">
+                        <select name="prod_code[${fm.uuid}]" class="form-control prod-code-select"
+                                data-material="${fm.raw_material_uuid}">
+                            <option></option>
+                        </select>
                     </div>
                     <div class="col-md-4 mb-3">
                         <input type="number" step="0.1" name="temperature[${fm.uuid}]" class="form-control" placeholder="Suhu (℃)">
@@ -442,7 +443,10 @@ document.getElementById('formula-select').addEventListener('change', function() 
                         </select>
                     </div>
                     <div class="col-md-4 mb-3">
-                        <input type="text" name="prod_code[${fm.uuid}]" class="form-control" list="prod-code-list" placeholder="Kode Produksi">
+                        <select name="prod_code[${fm.uuid}]" class="form-control prod-code-select"
+                                data-material="${fm.premix_uuid}">
+                            <option></option>
+                        </select>
                     </div>
                     <div class="col-md-4 mb-3">
                         <input type="number" step="0.1" name="temperature[${fm.uuid}]" class="form-control" placeholder="Suhu (℃)">
@@ -459,6 +463,34 @@ document.getElementById('formula-select').addEventListener('change', function() 
 
 
             initActualWeightListeners();
+
+            function loadProdCodeOptions() {
+                const selects = document.querySelectorAll('.prod-code-select');
+                if (!selects.length) return;
+
+                const params = new URLSearchParams();
+                selects.forEach(s => params.append('material_uuids[]', s.dataset.material));
+                params.append('date', document.querySelector('input[name="date"]').value);
+
+                fetch(@json(route('report_process_productions.getProdCodeOptions')) + '?' + params)
+                    .then(r => r.json())
+                    .then(map => {
+                        selects.forEach(sel => {
+                            (map[sel.dataset.material] || []).forEach(o => sel.add(new Option(o.text, o.value)));
+
+                            // mode edit: pertahankan nilai tersimpan walau tidak ada di hasil lookup
+                            const saved = sel.dataset.selected;
+                            if (saved) {
+                                if (![...sel.options].some(o => o.value === saved)) {
+                                    sel.add(new Option(sel.dataset.selectedText || saved, saved));
+                                }
+                                sel.value = saved;
+                            }
+
+                            $(sel).select2({ tags: true, width: '100%', placeholder: 'Kode Produksi', allowClear: true });
+                        });
+                    });
+            }
         });
 });
 
@@ -478,19 +510,6 @@ function hitungRataRataSuhu() {
 
 ['actual_mixture_temp_1', 'actual_mixture_temp_2', 'actual_mixture_temp_3'].forEach(id => {
     document.getElementById(id).addEventListener('input', hitungRataRataSuhu);
-});
-
-document.addEventListener('DOMContentLoaded', function () {
-    fetch(@json(route('report_process_productions.getProdCodeSuggestions')))
-        .then(res => res.json())
-        .then(codes => {
-            const datalist = document.getElementById('prod-code-list');
-            codes.forEach(code => {
-                const opt = document.createElement('option');
-                opt.value = code;
-                datalist.appendChild(opt);
-            });
-        });
 });
 </script>
 @endsection

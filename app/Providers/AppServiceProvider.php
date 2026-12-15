@@ -28,6 +28,7 @@ class AppServiceProvider extends ServiceProvider
         Relation::morphMap([
             'scale' => Scale::class,
             'thermometer' => Thermometer::class,
+            'rm_arrival' => \App\Models\DetailRmArrival::class,
         ]);
     }
 }

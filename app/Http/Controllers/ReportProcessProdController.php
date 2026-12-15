@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use App\Models\ReportProcessProd;
 use App\Models\DetailProcessProd;
+use App\Models\DetailRmArrival;
 use App\Models\ItemDetailProd;
 use App\Models\Product;
 use App\Models\Formula;
@@ -346,6 +347,8 @@ class ReportProcessProdController extends Controller
         // Simpan Item Formulasi
         foreach ($request->formulation_uuids ?? [] as $uuid) {
             $formulation = $formulations->get($uuid);
+            $src = $this->resolveProdCode($request->prod_code[$uuid] ?? null);
+
             ItemDetailProd::create([
                 'uuid' => Str::uuid(),
                 'detail_uuid' => $detail->uuid,
@@ -356,7 +359,9 @@ class ReportProcessProdController extends Controller
                 'material_type' => $formulation?->raw_material_uuid ? 'raw_material' : 'premix',
                 'actual_weight' => $request->actual_weight[$uuid] ?? null,
                 'sensory' => $request->sensory[$uuid] ?? null,
-                'prod_code' => $request->prod_code[$uuid] ?? null,
+                'prod_code' => $src['prod_code'],
+                'source_type' => $src['source_type'],
+                'source_uuid' => $src['source_uuid'],
                 'temperature' => $request->temperature[$uuid] ?? null,
                 'keterangan' => $request->keterangan[$uuid] ?? null,
             ]);
@@ -401,6 +406,55 @@ class ReportProcessProdController extends Controller
         ]);
 
         return redirect()->route('report_process_productions.index')->with('success', 'Data berhasil disimpan.');
+    }
+
+    private const PROD_CODE_LOOKBACK_DAYS = 60; // tanyakan ke QC umur bahan yang wajar
+
+    public function getProdCodeOptions(Request $request)
+    {
+        $uuids = array_values(array_filter((array) $request->input('material_uuids', [])));
+        $to    = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
+        $from  = $to->copy()->subDays(self::PROD_CODE_LOOKBACK_DAYS);
+
+        $rows = DetailRmArrival::with('report:uuid,date')
+            ->where(fn ($q) => $q->whereIn('material_uuid', $uuids)
+                                ->orWhereIn('raw_material_uuid', $uuids))
+            ->whereNotNull('production_code')
+            ->where('production_code', '!=', '')
+            ->whereHas('report', fn ($q) => $q
+                ->where('is_audit', false)
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get();
+
+        return response()->json(
+            $rows->sortByDesc(fn ($d) => $d->report->date)
+                ->groupBy(fn ($d) => in_array($d->material_uuid, $uuids)
+                    ? $d->material_uuid : $d->raw_material_uuid)
+                ->map(fn ($g) => $g->map(fn ($d) => [
+                    'value' => 'rm_arrival:' . $d->uuid,
+                    'text'  => $d->production_code . ' · ' . ($d->supplier ?: '-')
+                            . ' · ' . $d->report->date->format('d/m'),
+                ])->values())
+        );
+    }
+
+    private function resolveProdCode(?string $raw): array
+    {
+        $none = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $raw  = trim((string) $raw);
+        if ($raw === '') return $none;
+
+        if (str_starts_with($raw, 'rm_arrival:')) {
+            $src = DetailRmArrival::where('uuid', substr($raw, 11))
+                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                ->first();
+
+            return $src
+                ? ['prod_code' => $src->production_code, 'source_type' => 'rm_arrival', 'source_uuid' => $src->uuid]
+                : $none;
+        }
+
+        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null]; // ketik manual
     }
 
 
@@ -598,7 +652,7 @@ class ReportProcessProdController extends Controller
             'detail',
             'detail.product',
             'detail.formula',
-            'detail.items',
+            'detail.items.formulation',
             'detail.sensoric',
             'detail.emulsifying',
             'detail.tumbling',
@@ -622,7 +676,7 @@ class ReportProcessProdController extends Controller
 
 
 
-public function update(Request $request, $uuid)
+    public function update(Request $request, $uuid)
     {
         $report = ReportProcessProd::where('uuid', $uuid)->firstOrFail();
 
@@ -678,12 +732,18 @@ public function update(Request $request, $uuid)
                     : $formulation?->premix?->name;
                 $materialType = $formulation?->raw_material_uuid ? 'raw_material' : 'premix';
 
-                $item = $detail->items->where('formulation_uuid', $uuidFm)->first();
+                $src = array_key_exists($uuidFm, $request->input('prod_code', []))
+                    ? $this->resolveProdCode($request->prod_code[$uuidFm])
+                    : null;
+
+               $item = $detail->items->where('formulation_uuid', $uuidFm)->first();
                 if ($item) {
                     $item->update([
                         'actual_weight' => $request->actual_weight[$uuidFm] ?? null,
                         'sensory' => $request->sensory[$uuidFm] ?? null,
-                        'prod_code' => $request->prod_code[$uuidFm] ?? $item->prod_code,
+                        'prod_code'   => $src ? $src['prod_code']   : $item->prod_code,
+                        'source_type' => $src ? $src['source_type'] : $item->source_type,
+                        'source_uuid' => $src ? $src['source_uuid'] : $item->source_uuid,
                         'temperature' => $request->temperature[$uuidFm] ?? null,
                         'material_name' => $materialName,
                         'material_type' => $materialType,
@@ -696,7 +756,9 @@ public function update(Request $request, $uuid)
                         'formulation_uuid' => $uuidFm,
                         'actual_weight' => $request->actual_weight[$uuidFm] ?? null,
                         'sensory' => $request->sensory[$uuidFm] ?? null,
-                        'prod_code' => $request->prod_code[$uuidFm] ?? null,
+                        'prod_code'   => $src['prod_code']   ?? null,
+                        'source_type' => $src['source_type'] ?? null,
+                        'source_uuid' => $src['source_uuid'] ?? null,
                         'temperature' => $request->temperature[$uuidFm] ?? null,
                         'material_name' => $materialName,
                         'material_type' => $materialType,
