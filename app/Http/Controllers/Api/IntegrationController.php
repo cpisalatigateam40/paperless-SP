@@ -4,17 +4,21 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Area;
+use App\Models\DetailMdProduct;
 use App\Models\ReportMdProduct;
 use App\Models\ReportSmokeHouse;
 use App\Scopes\UserAreaScope;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
-use App\Models\DetailMdProduct;
 
 class IntegrationController extends Controller
 {
     private const SHOWERING_PROCESS = 'Showering & Cooling Down';
+    private const DEFAULT_PER_PAGE  = 20;
+    private const MAX_PER_PAGE      = 100;
 
     // =====================================================================
     // ENDPOINTS
@@ -29,35 +33,107 @@ class IntegrationController extends Controller
         return $this->respond($request, ['core_temp']);
     }
 
+    /**
+     * Metal detector DETAIL: dipaginasi per baris, FAIL lebih dulu di setiap tanggal.
+     */
     public function metalDetector(Request $request)
     {
-        return $this->respond($request, ['metal_detector']);
+        $validated = $this->validateFilters($request);
+        [$from, $to] = $this->resolveRange($validated);
+        [$areas] = $this->resolveAreas($validated);
+
+        $page    = (int) ($validated['page'] ?? 1);
+        $perPage = (int) ($validated['per_page'] ?? self::DEFAULT_PER_PAGE);
+
+        $query = $this->detailQuery($from, $to, $areas->pluck('uuid')->all());
+
+        // Ringkasan seluruh periode, tidak terpengaruh fail_only
+        $total = (clone $query)->count();
+        $fail  = $this->onlyFail(clone $query)->count();
+
+        if ($request->boolean('fail_only')) {
+            $this->onlyFail($query);
+        }
+
+        $model  = $query->getModel();
+        $status = $query->getQuery()->getGrammar()->wrap($model->getTable() . '.status');
+
+        $paginator = $query
+            ->orderBy('reports.report_date')
+            ->orderByRaw("CASE WHEN {$status} = 1 THEN 1 ELSE 0 END")
+            ->orderBy('reports.report_area_uuid')
+            ->orderBy($model->getTable() . '.time')
+            ->orderBy($model->getQualifiedKeyName()) // agar baris tidak pindah antar halaman
+            ->paginate(
+                $perPage,
+                [$model->getTable() . '.*', 'reports.report_area_uuid', 'reports.report_date'],
+                'page',
+                $page
+            );
+
+        // Relasi hanya dimuat untuk baris di halaman ini
+        $paginator->getCollection()->load([
+            'product' => fn ($q) => $q->withoutGlobalScope(UserAreaScope::class),
+            'positions',
+        ]);
+
+        $rows = collect($paginator->items());
+
+        // [area_uuid => [date => rows[]]]
+        $collected = [];
+        foreach ($rows as $detail) {
+            $date = Carbon::parse($detail->report_date)->format('Y-m-d');
+            $collected[$detail->report_area_uuid][$date][] = $this->mapMetalDetector($detail);
+        }
+
+        $data = $areas->map(function ($area) use ($collected) {
+            $records = collect($collected[$area->uuid] ?? [])
+                ->map(fn ($items, $date) => [
+                    'date'           => $date,
+                    'metal_detector' => $items,
+                ])
+                ->values();
+
+            return [
+                'plant'   => ['uuid' => $area->uuid, 'name' => $area->name],
+                'records' => $records,
+            ];
+        })->values();
+
+        $dates = $rows->map(fn ($r) => Carbon::parse($r->report_date)->format('Y-m-d'));
+
+        return response()->json([
+            'success'    => true,
+            'filters'    => $this->filtersPayload($validated),
+            'pagination' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page'     => $paginator->perPage(),
+                'total_rows'   => $paginator->total(),
+                'last_page'    => $paginator->lastPage(),
+                'has_more'     => $paginator->hasMorePages(),
+                'from_date'    => $dates->first(),
+                'to_date'      => $dates->last(),
+            ],
+            'summary'    => [
+                'total' => $total,
+                'pass'  => $total - $fail,
+                'fail'  => $fail,
+            ],
+            'data'       => $data,
+        ]);
     }
 
+    /**
+     * Metal detector SUMMARY: total/pass/fail per plant.
+     */
     public function statistics(Request $request)
     {
         $validated = $this->validateFilters($request);
         [$from, $to] = $this->resolveRange($validated);
-
-        $plantUuid = $validated['plant_uuid'] ?? null;
-        $plantName = isset($validated['plant_name']) ? trim($validated['plant_name']) : null;
-
-        $areas = Area::query()
-            ->when($plantUuid, fn ($q) => $q->where('uuid', $plantUuid))
-            ->when($plantName, fn ($q) => $q->whereRaw('LOWER(name) = ?', [mb_strtolower($plantName)]))
-            ->orderBy('name')
-            ->get();
-
-        if ($plantName && $areas->isEmpty()) {
-            throw ValidationException::withMessages([
-                'plant_name' => 'Plant dengan nama tersebut tidak ditemukan.',
-            ]);
-        }
-
-        $areaUuids = ($plantUuid || $plantName) ? $areas->pluck('uuid')->all() : null;
+        [$areas] = $this->resolveAreas($validated);
 
         // [area_uuid => ['total' => n, 'pass' => n, 'fail' => n]]
-        $counts = $this->countMetalDetector($from, $to, $areaUuids);
+        $counts = $this->countMetalDetector($from, $to, $areas->pluck('uuid')->all());
 
         $data = $areas->map(function ($area) use ($counts) {
             $c     = $counts[$area->uuid] ?? ['total' => 0, 'pass' => 0, 'fail' => 0];
@@ -77,79 +153,19 @@ class IntegrationController extends Controller
 
         return response()->json([
             'success' => true,
-            'filters' => [
-                'date'       => $validated['date'] ?? null,
-                'start_date' => $validated['start_date'] ?? null,
-                'end_date'   => $validated['end_date'] ?? null,
-                'month'      => $validated['month'] ?? null,
-                'plant_uuid' => $plantUuid,
-            ],
-            'data' => $data,
+            'filters' => $this->filtersPayload($validated),
+            'data'    => $data,
         ]);
     }
 
-    private function countMetalDetector(Carbon $from, Carbon $to, ?array $areaUuids): array
-    {
-        $rows = DetailMdProduct::query()
-            ->join('report_md_products as r', 'r.uuid', '=', 'detail_md_products.report_uuid')
-            ->when($areaUuids, fn ($q) => $q->whereIn('r.area_uuid', $areaUuids))
-            ->where(function ($q) {
-                $q->where('r.is_audit', false)->orWhereNull('r.is_audit');
-            })
-            ->whereDate('r.date', '>=', $from->toDateString())
-            ->whereDate('r.date', '<=', $to->toDateString())
-            // test piece tidak dihitung (konsisten dengan endpoint metal-detector)
-            ->where(function ($q) {
-                $q->where('detail_md_products.is_test_piece', false)
-                ->orWhereNull('detail_md_products.is_test_piece');
-            })
-            ->whereNotNull('detail_md_products.product_uuid')
-            ->groupBy('r.area_uuid')
-            ->selectRaw('r.area_uuid, COUNT(*) as total, SUM(CASE WHEN detail_md_products.status = 1 THEN 1 ELSE 0 END) as pass_count')
-            ->get();
-
-        $out = [];
-
-        foreach ($rows as $row) {
-            $total = (int) $row->total;
-            $pass  = (int) $row->pass_count;
-
-            $out[$row->area_uuid] = [
-                'total' => $total,
-                'pass'  => $pass,
-                'fail'  => $total - $pass,
-            ];
-        }
-
-        return $out;
-    }
-
     // =====================================================================
-    // RESPONSE BUILDER
+    // RESPONSE BUILDER (summary & core temp, tanpa pagination)
     // =====================================================================
     private function respond(Request $request, array $sections)
     {
         $validated = $this->validateFilters($request);
         [$from, $to] = $this->resolveRange($validated);
-
-        $plantUuid = $validated['plant_uuid'] ?? null;
-        $plantName = isset($validated['plant_name']) ? trim($validated['plant_name']) : null;
-
-        // semua plant, atau dipersempit lewat plant_uuid dan/atau plant_name
-        $areas = Area::query()
-            ->when($plantUuid, fn ($q) => $q->where('uuid', $plantUuid))
-            ->when($plantName, fn ($q) => $q->whereRaw('LOWER(name) = ?', [mb_strtolower($plantName)]))
-            ->orderBy('name')
-            ->get();
-
-        if ($plantName && $areas->isEmpty()) {
-            throw ValidationException::withMessages([
-                'plant_name' => 'Plant dengan nama tersebut tidak ditemukan.',
-            ]);
-        }
-
-        // null = tidak dibatasi plant
-        $areaUuids = ($plantUuid || $plantName) ? $areas->pluck('uuid')->all() : null;
+        [$areas, $areaUuids] = $this->resolveAreas($validated);
 
         // [section => [area_uuid => [date => rows[]]]]
         $collected = [];
@@ -185,21 +201,81 @@ class IntegrationController extends Controller
 
         return response()->json([
             'success' => true,
-            'filters' => [
-                'date'       => $validated['date'] ?? null,
-                'start_date' => $validated['start_date'] ?? null,
-                'end_date'   => $validated['end_date'] ?? null,
-                'month'      => $validated['month'] ?? null,
-                'plant_uuid' => $plantUuid,
-                'plant_name' => $plantName,
-            ],
-            'data' => $data,
+            'filters' => $this->filtersPayload($validated),
+            'data'    => $data,
         ]);
+    }
+
+    // =====================================================================
+    // METAL DETECTOR QUERIES
+    // =====================================================================
+
+    /**
+     * Satu query dasar untuk summary dan detail, supaya angkanya selalu sama.
+     * Audit, test piece, dan baris tanpa produk tidak dihitung.
+     */
+    private function detailQuery(Carbon $from, Carbon $to, array $areaUuids): Builder
+    {
+        $reports = ReportMdProduct::withoutGlobalScope(UserAreaScope::class)
+            ->select(['uuid as md_report_uuid', 'area_uuid as report_area_uuid', 'date as report_date'])
+            ->whereIn('area_uuid', $areaUuids)
+            ->where(function ($q) {
+                $q->where('is_audit', false)->orWhereNull('is_audit');
+            })
+            ->whereDate('date', '>=', $from->toDateString())
+            ->whereDate('date', '<=', $to->toDateString());
+
+        $model = new DetailMdProduct();
+        $table = $model->getTable();
+
+        return $model->newQuery()
+            ->joinSub($reports, 'reports', 'reports.md_report_uuid', '=', "{$table}.report_uuid")
+            ->where(function ($q) use ($table) {
+                $q->where("{$table}.is_test_piece", false)
+                  ->orWhereNull("{$table}.is_test_piece");
+            })
+            ->whereNotNull("{$table}.product_uuid");
+    }
+
+    private function onlyFail(Builder $query): Builder
+    {
+        $column = $query->getModel()->getTable() . '.status';
+
+        return $query->where(fn ($q) => $q->where($column, '!=', 1)->orWhereNull($column));
+    }
+
+    private function countMetalDetector(Carbon $from, Carbon $to, array $areaUuids): array
+    {
+        $query = $this->detailQuery($from, $to, $areaUuids);
+        $table = $query->getModel()->getTable();
+        $status = $query->getQuery()->getGrammar()->wrap("{$table}.status");
+
+        $rows = $query
+            ->groupBy('reports.report_area_uuid')
+            ->selectRaw("reports.report_area_uuid, COUNT(*) as total, SUM(CASE WHEN {$status} = 1 THEN 1 ELSE 0 END) as pass_count")
+            ->get();
+
+        $out = [];
+
+        foreach ($rows as $row) {
+            $total = (int) $row->total;
+            $pass  = (int) $row->pass_count;
+
+            $out[$row->report_area_uuid] = [
+                'total' => $total,
+                'pass'  => $pass,
+                'fail'  => $total - $pass,
+            ];
+        }
+
+        return $out;
     }
 
     // =====================================================================
     // COLLECTORS
     // =====================================================================
+
+    /** Dipakai oleh summary() (seluruh periode, tanpa pagination). */
     private function collectMetalDetector(Carbon $from, Carbon $to, ?array $areaUuids): array
     {
         $reports = ReportMdProduct::withoutGlobalScope(UserAreaScope::class)
@@ -207,10 +283,11 @@ class IntegrationController extends Controller
             ->where(function ($q) {
                 $q->where('is_audit', false)->orWhereNull('is_audit');
             })
-            ->whereBetween('date', [$from->toDateString(), $to->toDateString()])
+            ->whereDate('date', '>=', $from->toDateString())
+            ->whereDate('date', '<=', $to->toDateString())
             ->with([
                 'details' => function ($q) {
-                    $q->where('is_test_piece', false)
+                    $q->where(fn ($w) => $w->where('is_test_piece', false)->orWhereNull('is_test_piece'))
                       ->whereNotNull('product_uuid')
                       ->orderBy('time');
                 },
@@ -226,20 +303,25 @@ class IntegrationController extends Controller
             $date = Carbon::parse($report->date)->format('Y-m-d');
 
             foreach ($report->details as $detail) {
-                $out[$report->area_uuid][$date][] = [
-                    'product_uuid'    => $detail->product_uuid,
-                    'product'         => $detail->product?->product_name,
-                    'weight_grams'    => $detail->gramase !== null ? (float) $detail->gramase : null,
-                    'production_code' => $detail->production_code,
-                    'fe'              => $this->positionsFor($detail, 'fe'),
-                    'nfe'             => $this->positionsFor($detail, 'nfe'),
-                    'sus'             => $this->positionsFor($detail, 'sus'),
-                    'status'          => $detail->status ? 'PASS' : 'FAIL',
-                ];
+                $out[$report->area_uuid][$date][] = $this->mapMetalDetector($detail);
             }
         }
 
         return $out;
+    }
+
+    private function mapMetalDetector($detail): array
+    {
+        return [
+            'product_uuid'    => $detail->product_uuid,
+            'product'         => $detail->product?->product_name,
+            'weight_grams'    => $detail->gramase !== null ? (float) $detail->gramase : null,
+            'production_code' => $detail->production_code,
+            'fe'              => $this->positionsFor($detail, 'fe'),
+            'nfe'             => $this->positionsFor($detail, 'nfe'),
+            'sus'             => $this->positionsFor($detail, 'sus'),
+            'status'          => $detail->status ? 'PASS' : 'FAIL',
+        ];
     }
 
     private function collectCoreTemp(Carbon $from, Carbon $to, ?array $areaUuids): array
@@ -308,7 +390,50 @@ class IntegrationController extends Controller
             'start_date' => 'nullable|date_format:Y-m-d',
             'end_date'   => 'nullable|date_format:Y-m-d|after_or_equal:start_date',
             'month'      => 'nullable|date_format:Y-m',
+            'page'       => 'nullable|integer|min:1',
+            'per_page'   => 'nullable|integer|min:1|max:' . self::MAX_PER_PAGE,
+            'fail_only'  => 'nullable|boolean',
         ]);
+    }
+
+    /**
+     * Semua plant, atau dipersempit lewat plant_uuid dan/atau plant_name.
+     *
+     * return [Collection $areas, ?array $areaUuids]  (null = tidak dibatasi)
+     */
+    private function resolveAreas(array $validated): array
+    {
+        $plantUuid = $validated['plant_uuid'] ?? null;
+        $plantName = isset($validated['plant_name']) ? trim($validated['plant_name']) : null;
+
+        /** @var Collection $areas */
+        $areas = Area::query()
+            ->when($plantUuid, fn ($q) => $q->where('uuid', $plantUuid))
+            ->when($plantName, fn ($q) => $q->whereRaw('LOWER(name) = ?', [mb_strtolower($plantName)]))
+            ->orderBy('name')
+            ->get();
+
+        if ($plantName && $areas->isEmpty()) {
+            throw ValidationException::withMessages([
+                'plant_name' => 'Plant dengan nama tersebut tidak ditemukan.',
+            ]);
+        }
+
+        $areaUuids = ($plantUuid || $plantName) ? $areas->pluck('uuid')->all() : null;
+
+        return [$areas, $areaUuids];
+    }
+
+    private function filtersPayload(array $validated): array
+    {
+        return [
+            'date'       => $validated['date'] ?? null,
+            'start_date' => $validated['start_date'] ?? null,
+            'end_date'   => $validated['end_date'] ?? null,
+            'month'      => $validated['month'] ?? null,
+            'plant_uuid' => $validated['plant_uuid'] ?? null,
+            'plant_name' => isset($validated['plant_name']) ? trim($validated['plant_name']) : null,
+        ];
     }
 
     /**
