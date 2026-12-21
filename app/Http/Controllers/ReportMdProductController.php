@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\ReportMdProduct;
 use App\Models\DetailMdProduct;
 use App\Models\PositionMdProduct;
+use App\Models\DetailPackagingVerif;
 use App\Models\Area;
 use App\Models\Product;
 use App\Models\MetalDetector;
@@ -25,10 +26,12 @@ use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Traits\HasExcelImport;
+use App\Http\Controllers\Concerns\GuardsLinkedSources;
+
 
 class ReportMdProductController extends Controller
 {
-    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController;
+    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController, GuardsLinkedSources;
 
     protected function auditModel(): string { return ReportMdProduct::class; }
     protected function auditRoutePrefix(): string { return 'report_md_products'; }
@@ -240,12 +243,19 @@ class ReportMdProductController extends Controller
         if ($request->has('details')) {
             foreach ($request->details as $detail) {
                 $isTestPiece = ($detail['product_uuid'] ?? null) === 'test-pieces';
+                $src = $this->resolveProdCode(
+                    $detail['production_code'] ?? null,
+                    $isTestPiece ? null : ($detail['product_uuid'] ?? null)
+                );
+
                 $detailModel = DetailMdProduct::create([
                     'uuid' => Str::uuid(),
                     'report_uuid' => $report->uuid,
                     'product_uuid' => $isTestPiece ? null : ($detail['product_uuid'] ?? null),
                     'is_test_piece' => $isTestPiece,
-                    'production_code' => $detail['production_code'] ?? null,
+                    'production_code' => $src['prod_code'],
+                    'source_type'     => $src['source_type'],
+                    'source_uuid'     => $src['source_uuid'],
                     'gramase' => $detail['gramase'] ?? null,
                     'best_before' => $detail['best_before'] ?? null,
                     'time' => $detail['time'] ?? null,
@@ -273,9 +283,67 @@ class ReportMdProductController extends Controller
             ->with('success', 'Report berhasil disimpan.');
     }
 
+    private const PROD_CODE_LOOKBACK_DAYS = 1; // hari ini + kemarin
+
+    public function getPackagingOptions(Request $request)
+    {
+        $productName = Product::where('uuid', $request->product_uuid)->value('product_name');
+        if (!$productName) {
+            return response()->json([]);
+        }
+
+        $to   = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
+        $from = $to->copy()->subDays(self::PROD_CODE_LOOKBACK_DAYS);
+
+        $rows = DetailPackagingVerif::with('report:uuid,date')
+            ->whereHas('product', fn ($q) => $q->where('product_name', $productName))
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->whereHas('report', fn ($q) => $q->where('is_audit', false)
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get();
+
+        return response()->json(
+            $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
+                ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
+                ->map(fn ($d) => ['value' => 'packaging_verif:' . $d->uuid, 'text' => $d->production_code])
+                ->values()
+        );
+    }
+
+    private function resolveProdCode(?string $raw, ?string $productUuid): array
+    {
+        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $raw    = trim((string) $raw);
+        $prefix = 'packaging_verif:';
+
+        if ($raw === '') return $none;
+
+        if (str_starts_with($raw, $prefix)) {
+            $src = DetailPackagingVerif::with('product')
+                ->where('uuid', substr($raw, strlen($prefix)))
+                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                ->first();
+
+            $name = fn ($v) => mb_strtolower(trim((string) $v));
+            $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
+
+            return ($src && $name($src->product?->product_name) === $name($rowProduct))
+                ? ['prod_code' => $src->production_code, 'source_type' => 'packaging_verif', 'source_uuid' => $src->uuid]
+                : $none;
+        }
+
+        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null]; // ketik manual
+    }
+
     public function destroy($uuid)
     {
         $report = ReportMdProduct::where('uuid', $uuid)->firstOrFail();
+
+        // TODO: aktifkan setelah form berikutnya ter-link ke QM 15
+        if (!$report->is_audit) {
+            $this->abortIfUsedInFreezing($report->details()->pluck('uuid')->all());
+        }
+
         $report->delete();
 
         return redirect()->route('report_md_products.index')
@@ -298,13 +366,19 @@ class ReportMdProductController extends Controller
         if ($request->details) {
             foreach ($request->details as $detail) {
                 $isTestPiece = ($detail['product_uuid'] ?? null) === 'test-pieces';
+                $src = $this->resolveProdCode(
+                    $detail['production_code'] ?? null,
+                    $isTestPiece ? null : ($detail['product_uuid'] ?? null)
+                );
 
                 $detailModel = DetailMdProduct::create([
                     'uuid' => \Illuminate\Support\Str::uuid(),
                     'report_uuid' => $report->uuid,
                     'product_uuid' => $isTestPiece ? null : ($detail['product_uuid'] ?? null),
                     'is_test_piece' => $isTestPiece,
-                    'production_code' => $detail['production_code'] ?? null,
+                    'production_code' => $src['prod_code'],
+                    'source_type'     => $src['source_type'],
+                    'source_uuid'     => $src['source_uuid'],
                     'gramase' => $detail['gramase'] ?? null,
                     'best_before' => $detail['best_before'] ?? null,
                     'time' => $detail['time'] ?? null,
@@ -427,6 +501,14 @@ class ReportMdProductController extends Controller
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            $oldDetailUuids = DetailMdProduct::where('report_uuid', $report->uuid)->pluck('uuid');
+            $keptUuids = collect($request->input('details', []))->pluck('uuid')->filter();
+
+            // TODO: aktifkan bersama guard di destroy
+            if (!$report->is_audit) {
+                $this->abortIfUsedInFreezing($oldDetailUuids->diff($keptUuids)->values()->all());
+            }
+
             // Update header
             $report->update([
                 'date'  => $request->date,
@@ -434,22 +516,24 @@ class ReportMdProductController extends Controller
                 'notes' => $request->notes,
             ]);
 
-            // Hapus detail lama (query fresh di dalam lock, bukan relasi yang sudah ter-load)
-            $oldDetailUuids = DetailMdProduct::where('report_uuid', $report->uuid)
-                ->pluck('uuid');
-
             PositionMdProduct::whereIn('detail_uuid', $oldDetailUuids)->delete();
             DetailMdProduct::where('report_uuid', $report->uuid)->delete();
 
             // Simpan detail baru dari form edit
             foreach ($request->input('details', []) as $detail) {
                 $isTestPiece = ($detail['product_uuid'] ?? null) === 'test-pieces';
+                $src = $this->resolveProdCode(
+                    $detail['production_code'] ?? null,
+                    $isTestPiece ? null : ($detail['product_uuid'] ?? null)
+                );
                 $detailModel = DetailMdProduct::create([
-                    'uuid'              => Str::uuid(),
+                    'uuid' => $oldDetailUuids->contains($detail['uuid'] ?? null) ? $detail['uuid'] : (string) Str::uuid(),
                     'report_uuid'       => $report->uuid,
                     'product_uuid'      => $isTestPiece ? null : ($detail['product_uuid'] ?? null),
                     'is_test_piece'     => $isTestPiece,
-                    'production_code'   => $detail['production_code'] ?? null,
+                    'production_code' => $src['prod_code'],
+                    'source_type'     => $src['source_type'],
+                    'source_uuid'     => $src['source_uuid'],
                     'gramase'           => $detail['gramase'] ?? null,
                     'best_before'       => $detail['best_before'] ?? null,
                     'time'              => $detail['time'] ?? null,

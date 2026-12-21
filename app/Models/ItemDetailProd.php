@@ -54,4 +54,11 @@ class ItemDetailProd extends Model implements Auditable
     {
         return $this->belongsTo(Formulation::class, 'formulation_uuid', 'uuid');
     }
+
+    public function scopeUsingSource($query, string $type, array $uuids)
+    {
+        return $query->where('source_type', $type)
+            ->whereIn('source_uuid', $uuids)
+            ->whereHas('detail.report', fn ($r) => $r->where('is_audit', false));
+    }
 }

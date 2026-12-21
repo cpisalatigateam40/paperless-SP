@@ -43,4 +43,9 @@ class DetailThawing extends Model implements Auditable
     {
         return $this->belongsTo(RawMaterial::class, 'raw_material_uuid', 'uuid');
     }
+
+    public function usedInProduction()
+    {
+        return $this->morphMany(ItemDetailProd::class, 'source', 'source_type', 'source_uuid', 'uuid');
+    }
 }

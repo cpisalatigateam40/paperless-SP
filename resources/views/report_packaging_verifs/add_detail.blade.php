@@ -41,8 +41,9 @@
                                 </select>
                             </td>
                             <td>
-                                <input type="number" step="0.01" name="details[0][gramase]" class="form-control"
-                                    placeholder="Masukkan gramase" required>
+                                <select name="details[0][gramase]" class="form-control gramase-select">
+                                    <option></option>
+                                </select>
                             </td>
                             <td>
                                 <input type="text" name="details[0][production_code]" class="form-control"
@@ -615,6 +616,55 @@ document.addEventListener('DOMContentLoaded', function() {
             }
         });
     }
+
+    
+    const gramaseUrl = @json(route('report_packaging_verifs.getGramaseOptions'));
+const reportDate = @json(\Carbon\Carbon::parse($report->date)->toDateString());
+
+function loadGramase(sel, mode) {
+    const row        = sel.closest('tr');
+    const productSel = row.querySelector('.select2-product');
+
+    const keepVal  = mode === 'keep' ? sel.value : '';
+    const keepText = mode === 'keep' && sel.selectedOptions[0] ? sel.selectedOptions[0].text : '';
+    const token    = sel._token = Symbol();
+
+    const render = function (opts) {
+        if ($(sel).data('select2')) $(sel).select2('destroy');
+        sel.innerHTML = '<option></option>';
+        opts.forEach(o => sel.add(new Option(o.text, o.value)));
+
+        if (keepVal) {
+            if (![...sel.options].some(o => o.value === keepVal)) {
+                sel.add(new Option(keepText || keepVal, keepVal));
+            }
+            sel.value = keepVal;
+        } else if (opts.length === 1) {
+            sel.value = opts[0].value;
+        }
+
+        $(sel).select2({
+            width: '100%', tags: true, allowClear: true, placeholder: 'Gramase',
+            createTag: p => {
+                const t = $.trim(p.term).replace(',', '.');
+                return /^\d+(\.\d+)?$/.test(t) ? { id: t, text: t } : null;
+            },
+        });
+    };
+
+    if (!productSel.value) { render([]); return; }
+
+    fetch(gramaseUrl + '?' + new URLSearchParams({ product_uuid: productSel.value, date: reportDate }))
+        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(opts => { if (sel._token === token) render(opts); })
+        .catch(err => { console.error(err); if (sel._token === token) render([]); });
+}
+
+document.querySelectorAll('.gramase-select').forEach(sel => loadGramase(sel, 'reset'));
+
+$('.select2-product').on('change', function () {
+    loadGramase(this.closest('tr').querySelector('.gramase-select'), 'reset');
+});
 
 });
 </script>

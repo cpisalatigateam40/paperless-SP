@@ -23,6 +23,10 @@
         </div>
 
         <div class="card-body">
+            @if (session('error'))
+                <div class="alert alert-danger">{{ session('error') }}</div>
+            @endif
+
             <form id="reportFreezPackagingForm" action="{{ route('report_freez_packagings.update', $report->uuid) }}" method="POST" enctype="multipart/form-data">
                 @csrf
                 @method('PUT')
@@ -31,7 +35,7 @@
                     <div class="col-md-6">
                         <label>Tanggal</label>
                         <input type="date" name="date" class="form-control"
-                            value="{{ $report->date }}">
+                            value="{{ \Carbon\Carbon::parse($report->date)->format('Y-m-d') }}">
                     </div>
                     <div class="col-md-6">
                         <label>Shift</label>
@@ -47,164 +51,120 @@
                 <div class="row">
                     <div class="col-md-12 mb-5">
                         <label>Catatan Laporan</label>
-                        <textarea
-                            name="notes"
-                            class="form-control"
-                            rows="3"
+                        <textarea name="notes" class="form-control" rows="3"
                             placeholder="Masukkan catatan laporan...">{{ $report->notes }}</textarea>
                     </div>
                 </div>
 
-                <!-- <button type="button" class="btn btn-outline-primary" onclick="addDetailRow()">+ Tambah Baris Detail</button> -->
                 <a href="{{ url()->previous() }}" class="btn btn-secondary">Kembali</a>
                 <button type="submit" class="btn {{ $report->is_audit ? 'btn-audit' : 'btn-success' }}">
-                        @if ($report->is_audit)
-                            <i class="fas fa-user-shield"></i> Update Data Audit
-                        @else
-                            Update
-                        @endif
-                    </button>
+                    @if ($report->is_audit)
+                        <i class="fas fa-user-shield"></i> Update Data Audit
+                    @else
+                        Update
+                    @endif
+                </button>
             </form>
         </div>
     </div>
 </div>
+@endsection
 
-<!-- <pre>{{ $details->count() }} details</pre>
-<pre>{{ json_encode($details, JSON_PRETTY_PRINT) }}</pre> -->
-
+@section('script')
 <script>
-
 let index = 0;
-// Simpan sebagai array JSON dulu
 const productList = @json($products);
+
+// amankan teks bebas sebelum dimasukkan ke HTML
+const esc = v => String(v ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+const sel = (a, b) => a === b ? 'selected' : '';
 
 function renderProductOptions(selectedUuid = '') {
     return productList.map(p =>
-        `<option value="${p.uuid}"
-            data-shelf-life="${p.shelf_life}"
-            data-created-at="${p.created_at}"
-            ${p.uuid === selectedUuid ? 'selected' : ''}>
-            ${p.product_name}
-        </option>`
+        `<option value="${p.uuid}" ${sel(p.uuid, selectedUuid)}>${esc(p.product_name)}</option>`
     ).join('');
+}
+
+function renderCodeOption(detail) {
+    if (!detail?.production_code) return '';
+
+    const value = detail.source_type === 'md_product'
+        ? 'md_product:' + detail.source_uuid
+        : detail.production_code;
+
+    return `<option value="${esc(value)}" selected>${esc(detail.production_code)}</option>`;
+}
+
+function renderDocs(docs, field, i) {
+    return (docs ?? []).map(doc => `
+        <div class="col-md-2 mb-2">
+            <div class="card">
+                <a href="/storage/${doc.image}" target="_blank">
+                    <img src="/storage/${doc.image}" class="img-thumbnail"
+                        style="width:100%;height:120px;object-fit:cover;">
+                </a>
+                <div class="card-body p-1 text-center">
+                    <input type="checkbox" name="details[${i}][${field}][]" value="${doc.uuid}">
+                    <small>Hapus</small>
+                </div>
+            </div>
+        </div>
+    `).join('');
 }
 
 function addDetailRow(detail = null) {
     const container = document.getElementById('detail-container');
-    const now = new Date();
-    const currentTime = now.toLocaleTimeString('it-IT', {hour:'2-digit', minute:'2-digit'});
+    const currentTime = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    const freezing = detail?.freezing;
+    const kartoning = detail?.kartoning;
 
-    const currentIndex = index;
+    const temps = freezing?.actual_temps?.length ? freezing.actual_temps : [null];
+    const tempsHtml = temps.map(temp => `
+        <div class="input-group mb-2">
+            <input type="number" step="0.0000001"
+                name="details[${index}][freezing][actual_temps][]" class="form-control"
+                value="${temp === null || temp === '' ? '' : Number(temp).toFixed(2)}">
+        </div>
+    `).join('');
 
-    let documentationHtml = '';
-
-    if (detail?.documentations?.length) {
-
-        detail.documentations.forEach(doc => {
-
-            documentationHtml += `
-                <div class="col-md-2 mb-2">
-                    <div class="card">
-                        <a href="/storage/${doc.image}" target="_blank">
-                            <img
-                                src="/storage/${doc.image}"
-                                class="img-thumbnail"
-                                style="
-                                    width:100%;
-                                    height:120px;
-                                    object-fit:cover;
-                                ">
-                        </a>
-
-                        <div class="card-body p-1 text-center">
-                            <input
-                                type="checkbox"
-                                name="details[${index}][delete_documentations][]"
-                                value="${doc.uuid}">
-                            <small>Hapus</small>
-                        </div>
-                    </div>
-                </div>
-            `;
-        });
-    }
-
-    let kartoningDocumentationHtml = '';
-
-    if (detail?.kartoning_documentations?.length) {
-
-        detail.kartoning_documentations.forEach(doc => {
-
-            kartoningDocumentationHtml += `
-                <div class="col-md-2 mb-2">
-                    <div class="card">
-                        <a href="/storage/${doc.image}" target="_blank">
-                            <img
-                                src="/storage/${doc.image}"
-                                class="img-thumbnail"
-                                style="
-                                    width:100%;
-                                    height:120px;
-                                    object-fit:cover;
-                                ">
-                        </a>
-
-                        <div class="card-body p-1 text-center">
-                            <input
-                                type="checkbox"
-                                name="details[${index}][delete_kartoning_documentations][]"
-                                value="${doc.uuid}">
-                            <small>Hapus</small>
-                        </div>
-                    </div>
-                </div>
-            `;
-        });
-    }
-    
     const html = `
-    
-
 <div class="card mb-4 p-3 border">
-    <input type="hidden"
-        name="details[${index}][uuid]"
-        value="${detail.uuid ?? ''}">
+    <input type="hidden" name="details[${index}][uuid]" value="${detail?.uuid ?? ''}">
 
     <div class="d-flex justify-content-between align-items-center">
-        <h6 style="font-weight:bold; margin-bottom:1rem;">Detail #${index+1}</h6>
+        <h6 style="font-weight:bold; margin-bottom:1rem;">Detail #${index + 1}</h6>
         <button type="button" class="btn btn-sm btn-danger" onclick="confirmRemoveDetail(this)">Hapus</button>
     </div>
 
-    <div class="row">
+    <div class="row detail-row">
         <div class="col-md-6 mb-3">
             <label>Produk</label>
-            <select name="details[${index}][product_uuid]" class="form-control select2-product" onchange="updateBestBefore(this, ${index})">
+            <select name="details[${index}][product_uuid]" class="form-control select2-product">
                 <option value="">- Pilih Produk -</option>
                 ${renderProductOptions(detail?.product_uuid ?? '')}
             </select>
         </div>
         <div class="col-md-6 mb-3">
             <label class="form-label">Gramase</label>
-            <input type="number" 
-                step="0.01" 
-                name="details[${index}][gramase]" 
-                class="form-control"
-                value="${detail?.gramase ?? ''}"
-                placeholder="Masukkan gramase">
+            <input type="number" step="0.01" name="details[${index}][gramase]" class="form-control"
+                value="${detail?.gramase ?? ''}" placeholder="Masukkan gramase">
         </div>
         <div class="col-md-6 mb-3">
             <label>Kode Produksi</label>
-            <input type="text" name="details[${index}][production_code]" class="form-control"
-                value="${detail?.production_code ?? ''}">
+            <select name="details[${index}][production_code]" class="form-control production-code">
+                <option value=""></option>
+                ${renderCodeOption(detail)}
+            </select>
         </div>
         <div class="col-md-6">
             <label>Best Before</label>
-            <input type="date" name="details[${index}][best_before]" class="form-control"
-                value="${detail?.best_before ?? ''}">
+            <input type="date" name="details[${index}][best_before]" class="form-control best-before"
+                value="${String(detail?.best_before ?? '').slice(0, 10)}">
         </div>
     </div>
-
-    
 
     <h6 class="mt-5 mb-3" style="font-weight:bold;">Pembekuan</h6>
     <div class="row mb-3">
@@ -212,17 +172,14 @@ function addDetailRow(detail = null) {
             <label>Tipe Mesin</label>
             <select name="details[${index}][freezing][machine_type]" class="form-control">
                 <option value="">Pilih Tipe Mesin</option>
-                <option value="IQF" ${detail?.freezing?.machine_type === 'IQF' ? 'selected' : ''}>
-                    IQF
-                </option>
-                <option value="ABF" ${detail?.freezing?.machine_type === 'ABF' ? 'selected' : ''}>
-                    ABF
-                </option>
+                <option value="IQF" ${sel(freezing?.machine_type, 'IQF')}>IQF</option>
+                <option value="ABF" ${sel(freezing?.machine_type, 'ABF')}>ABF</option>
             </select>
         </div>
         <div class="col-md-6">
             <label>Nama Mesin</label>
-            <input type="text" name="details[${index}][freezing][iqf_machine]" class="form-control production-code" placeholder="Nama Mesin IQF" value="${detail?.freezing?.iqf_machine ?? ''}">
+            <input type="text" name="details[${index}][freezing][iqf_machine]" class="form-control"
+                placeholder="Nama Mesin IQF" value="${esc(freezing?.iqf_machine)}">
         </div>
     </div>
     <div class="row mt-2 mb-3">
@@ -240,84 +197,36 @@ function addDetailRow(detail = null) {
     <div class="row">
         <div class="col-md-6">
             <label>Standard Suhu Produk (°C)</label>
-            <input type="number" step="0.0000001" name="details[${index}][freezing][standard_temp]" class="form-control"
-                value="${detail?.freezing?.standard_temp ?? '-18'}">
+            <input type="number" step="0.0000001" name="details[${index}][freezing][standard_temp]"
+                class="form-control" value="${freezing?.standard_temp ?? '-18'}">
         </div>
         <div class="col-md-6">
             <label>Suhu Aktual Produk (°C)</label>
-
-            <div class="actual-temp-wrapper">
-
-                ${
-                    detail?.freezing?.actual_temps?.length
-                    ?
-                    detail.freezing.actual_temps.map(temp => `
-                        <div class="input-group mb-2">
-                            <input type="number"
-                                step="0.0000001"
-                                name="details[${index}][freezing][actual_temps][]"
-                                class="form-control"
-                                value="${Number(temp).toFixed(2)}"
-
-                            <button type="button"
-                                class="btn btn-danger remove-temp d-none">
-                                -
-                            </button>
-                        </div>
-                    `).join('')
-                    :
-                    `
-                    <div class="input-group mb-2">
-                        <input type="number"
-                            step="0.0000001"
-                            name="details[${index}][freezing][actual_temps][]"
-                            class="form-control">
-                    </div>
-                    `
-                }
-
-                <button type="button"
-                    class="btn btn-success btn-sm add-temp mt-2 d-none">
-                    + Tambah Suhu
-                </button>
-
-            </div>
+            <div class="actual-temp-wrapper">${tempsHtml}</div>
         </div>
-        
     </div>
 
     <div class="row mt-3">
         <div class="col-md-6">
             <label>Suhu Room IQF/ABF (°C)</label>
-            <input type="number" step="0.0000001" name="details[${index}][freezing][iqf_room_temp]" class="form-control"
-                value="${detail?.freezing?.iqf_room_temp ?? ''}">
+            <input type="number" step="0.0000001" name="details[${index}][freezing][iqf_room_temp]"
+                class="form-control" value="${freezing?.iqf_room_temp ?? ''}">
         </div>
         <div class="col-md-6 mb-3">
             <label>Catatan Pembekuan</label>
-            <textarea
-                name="details[${index}][freezing][notes]"
-                class="form-control"
-                rows="1"
-                placeholder="Masukkan catatan...">${detail?.freezing?.notes ?? ''}</textarea>
+            <textarea name="details[${index}][freezing][notes]" class="form-control" rows="1"
+                placeholder="Masukkan catatan...">${esc(freezing?.notes)}</textarea>
         </div>
         <div class="col-md-12 mb-3">
             <label>Dokumentasi Kemasan Primer</label>
-
-            <input
-                type="file"
-                name="details[${index}][documentation][]"
-                class="form-control"
-                accept="image/*"
-                multiple>
-
-            <div class="row mt-2">
-                ${documentationHtml}
-            </div>
+            <input type="file" name="details[${index}][documentation][]" class="form-control"
+                accept="image/*" multiple>
+            <div class="row mt-2">${renderDocs(detail?.documentations, 'delete_documentations', index)}</div>
         </div>
         <div class="col-md-6 d-none">
             <label>Suhu Suction IQF (°C)</label>
-            <input type="number" step="0.0000001" name="details[${index}][freezing][iqf_suction_temp]" class="form-control"
-                value="${detail?.freezing?.iqf_suction_temp ?? ''}">
+            <input type="number" step="0.0000001" name="details[${index}][freezing][iqf_suction_temp]"
+                class="form-control" value="${freezing?.iqf_suction_temp ?? ''}">
         </div>
     </div>
 
@@ -325,12 +234,12 @@ function addDetailRow(detail = null) {
         <div class="col-md-6">
             <label>Durasi Display (menit)</label>
             <input type="number" name="details[${index}][freezing][freezing_time_display]" class="form-control"
-                value="${detail?.freezing?.freezing_time_display ?? ''}">
+                value="${freezing?.freezing_time_display ?? ''}">
         </div>
         <div class="col-md-6">
             <label>Durasi Aktual (menit)</label>
             <input type="number" name="details[${index}][freezing][freezing_time_actual]" class="form-control"
-                value="${detail?.freezing?.freezing_time_actual ?? ''}">
+                value="${freezing?.freezing_time_actual ?? ''}">
         </div>
     </div>
 
@@ -339,359 +248,314 @@ function addDetailRow(detail = null) {
         <div class="col-md-6">
             <label class="form-label">Kondisi Kemasan Sekunder</label>
             <select name="details[${index}][kartoning][carton_condition]" class="form-control">
-                <option value="✓" ${detail?.kartoning?.carton_condition === '✓' ? 'selected' : ''}>✓</option>
-                <option value="x" ${detail?.kartoning?.carton_condition === 'x' ? 'selected' : ''}>x</option>
+                <option value="✓" ${sel(kartoning?.carton_condition, '✓')}>✓</option>
+                <option value="x" ${sel(kartoning?.carton_condition, 'x')}>x</option>
             </select>
         </div>
         <div class="col-md-6">
             <label>Label Kemasan Sekunder</label>
             <select name="details[${index}][kartoning][label_condition]" class="form-control">
                 <option value="">Pilih</option>
-                <option value="OK" ${detail?.kartoning?.label_condition === 'OK' ? 'selected' : ''}>OK</option>
-                <option value="Tidak OK" ${detail?.kartoning?.label_condition === 'Tidak OK' ? 'selected' : ''}>Tidak OK</option>
+                <option value="OK" ${sel(kartoning?.label_condition, 'OK')}>OK</option>
+                <option value="Tidak OK" ${sel(kartoning?.label_condition, 'Tidak OK')}>Tidak OK</option>
             </select>
         </div>
     </div>
+
+    <input type="hidden" name="details[${index}][kartoning][carton_code]" value="${esc(kartoning?.carton_code)}">
+    <input type="hidden" name="details[${index}][kartoning][carton_weight_actual]" value="${esc(kartoning?.carton_weight_actual)}">
 
     <div class="row mt-3">
         <div class="col-md-6">
             <label>Isi Per Kemasan Sekunder</label>
             <input type="number" name="details[${index}][kartoning][content_bag]" class="form-control"
-                value="${detail?.kartoning?.content_bag ?? ''}">
+                value="${kartoning?.content_bag ?? ''}">
         </div>
-        <div class="col-md-6 mt-3">
+        <div class="col-md-6 mb-3">
             <label>Isi Per Inner *RTG</label>
             <input type="number" name="details[${index}][kartoning][content_rtg]" class="form-control"
-                value="${detail?.kartoning?.content_rtg ?? ''}">
+                value="${kartoning?.content_rtg ?? ''}">
         </div>
         <div class="col-md-6">
             <label>Isi per binded *prod. binded</label>
             <input type="number" name="details[${index}][kartoning][content_binded]" class="form-control"
-                value="${detail?.kartoning?.content_binded ?? ''}">
+                value="${kartoning?.content_binded ?? ''}">
         </div>
-        
     </div>
 
     <div class="row mt-3">
         <div class="col-md-6">
             <label>Standar Berat Hasil Kartoning (kg)</label>
             <input type="text" name="details[${index}][kartoning][carton_weight_standard]" class="form-control"
-                value="${detail?.kartoning?.carton_weight_standard ?? ''}" placeholder="contoh: 12-13">
+                value="${esc(kartoning?.carton_weight_standard)}" placeholder="contoh: 12-13">
         </div>
     </div>
 
     <div class="row kartoning-group mt-3" data-index="${index}">
-        ${[1,2,3,4,5].map(i => `
+        ${[1, 2, 3, 4, 5].map(i => `
         <div class="col-md-2">
             <label>Berat Aktual Hasil Karton ${i}</label>
-            <input type="number" step="0.01" name="details[${index}][kartoning][weight_${i}]" class="form-control weight-input"
-                value="${detail?.kartoning?.['weight_'+i] ?? ''}"
-                oninput="calcAvgWeight(this)">
+            <input type="number" step="0.01" name="details[${index}][kartoning][weight_${i}]"
+                class="form-control weight-input" value="${kartoning?.['weight_' + i] ?? ''}">
         </div>`).join('')}
         <div class="col-md-2">
             <label>Rata-Rata Berat</label>
-            <input type="number" step="0.01" name="details[${index}][kartoning][avg_weight]" class="form-control avg-weight"
-                value="${detail?.kartoning?.avg_weight ?? ''}">
+            <input type="number" step="0.01" name="details[${index}][kartoning][avg_weight]"
+                class="form-control avg-weight" value="${kartoning?.avg_weight ?? ''}">
         </div>
     </div>
 
     <div class="row mt-3">
         <div class="col-md-6 mb-3">
             <label>Catatan Pengemasan Sekunder</label>
-            <textarea
-                name="details[${index}][kartoning][notes]"
-                class="form-control"
-                rows="1">${detail?.kartoning?.notes ?? ''}</textarea>
+            <textarea name="details[${index}][kartoning][notes]" class="form-control"
+                rows="1">${esc(kartoning?.notes)}</textarea>
         </div>
         <div class="col-md-12 mb-3">
             <label>Dokumentasi Pengemasan Sekunder</label>
-
-            <input
-                type="file"
-                name="details[${index}][kartoning_documentation][]"
-                class="form-control"
-                accept="image/*"
-                multiple>
-
-            <div class="row mt-2">
-                ${kartoningDocumentationHtml}
-            </div>
+            <input type="file" name="details[${index}][kartoning_documentation][]" class="form-control"
+                accept="image/*" multiple>
+            <div class="row mt-2">${renderDocs(detail?.kartoning_documentations, 'delete_kartoning_documentations', index)}</div>
         </div>
     </div>
 
-
-
-    <h6 class="mt-5 mb-3" style="font-weight: bold;">Status Produk</h6>
-
+    <h6 class="mt-5 mb-3" style="font-weight:bold;">Status Produk</h6>
     <div class="row mt-4">
         <div class="col-md-6 mb-3">
             <label>Status Release</label>
             <select name="details[${index}][release_status]" class="form-control">
                 <option value="">Pilih Status</option>
-                <option value="Release"
-                    ${detail?.release_status === 'Release' ? 'selected' : ''}>
-                    Release
-                </option>
-                <option value="Hold"
-                    ${detail?.release_status === 'Hold' ? 'selected' : ''}>
-                    Hold
-                </option>
+                <option value="Release" ${sel(detail?.release_status, 'Release')}>Release</option>
+                <option value="Hold" ${sel(detail?.release_status, 'Hold')}>Hold</option>
             </select>
         </div>
-
         <div class="col-md-6">
             <label>Tindakan Perbaikan</label>
             <input type="text" name="details[${index}][corrective_action]" class="form-control"
-                value="${detail?.corrective_action ?? ''}">
+                value="${esc(detail?.corrective_action)}">
         </div>
-
         <div class="col-md-6 mb-3">
             <label>Catatan Status Produk</label>
-            <textarea
-                name="details[${index}][notes]"
-                class="form-control"
-                rows="1">${detail?.notes ?? ''}</textarea>
+            <textarea name="details[${index}][notes]" class="form-control" rows="1">${esc(detail?.notes)}</textarea>
         </div>
-
         <div class="col-md-6 d-none">
             <label class="form-label">Verifikasi Setelah Tindakan Koreksi</label>
             <select name="details[${index}][verif_after]" class="form-control">
-                <option value="✓" ${detail?.verif_after === '✓' ? 'selected' : ''}>✓</option>
-                <option value="x" ${detail?.verif_after === 'x' ? 'selected' : ''}>x</option>
+                <option value="✓" ${sel(detail?.verif_after, '✓')}>✓</option>
+                <option value="x" ${sel(detail?.verif_after, 'x')}>x</option>
             </select>
         </div>
     </div>
-</div>
-`;
+</div>`;
+
     container.insertAdjacentHTML('beforeend', html);
     index++;
 }
 
-// Prefill existing details
+// ===== Best before dari kode produksi =====
+function formatDateLocal(date) {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
+function calculateExpirationDate(batchCode, months) {
+    const year = 2009 + (batchCode.charCodeAt(0) - 65);
+    const month = batchCode.charCodeAt(1) - 64;
+    const day = parseInt(batchCode.substring(2, 4), 10);
+
+    if (month < 1 || month > 12 || day < 1 || day > 31) return '';
+
+    // mulai dari tanggal 1 supaya tidak meluber ke bulan berikutnya
+    const exp = new Date(year, month - 1 + months, 1);
+    const lastDay = new Date(exp.getFullYear(), exp.getMonth() + 1, 0).getDate();
+    exp.setDate(Math.min(day, lastDay));
+
+    return formatDateLocal(exp);
+}
+
+// ===== Dropdown kode produksi =====
+const getIndex = el => el.name.match(/details\[(\d+)\]/)[1];
+
+function loadCodes(i) {
+    const $product = $(`select[name="details[${i}][product_uuid]"]`);
+    const $code = $(`select[name="details[${i}][production_code]"]`);
+    const productUuid = $product.val();
+
+    $code.find('option:not(:selected)').filter((n, o) => o.value !== '').remove();
+    if (!productUuid) return;
+
+    $.get(@json(route('report_freez_packagings.prod_code_options')), {
+        product_uuid: productUuid,
+        date: $('input[name="date"]').val()
+    }, function (rows) {
+        if ($product.val() !== productUuid) return;
+
+        const value = String($code.val() || '');
+        const text = $code.find(':selected').text();
+        const linked = value.startsWith('md_product:');
+
+        rows.filter(r => r.value !== value && !(linked && r.text === text))
+            .forEach(r => $code.append(new Option(r.text, r.value, false, false)));
+    });
+}
+
+// ===== Berat rata-rata =====
+function calcAvgWeight(el) {
+    const group = el.closest('.kartoning-group');
+    const values = [...group.querySelectorAll('.weight-input')]
+        .map(input => parseFloat(input.value))
+        .filter(v => !isNaN(v));
+
+    group.querySelector('.avg-weight').value = values.length
+        ? (values.reduce((a, b) => a + b, 0) / values.length).toFixed(2)
+        : '';
+}
+
+function confirmRemoveDetail(btn) {
+    const card = btn.closest('.card');
+    const message = 'Detail produk ini akan dihapus setelah Anda klik "Update". Lanjutkan?';
+
+    if (typeof Swal !== 'undefined') {
+        Swal.fire({
+            title: 'Hapus detail?',
+            text: message,
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#dc3545',
+            confirmButtonText: 'Ya, hapus',
+            cancelButtonText: 'Batal'
+        }).then(result => {
+            if (result.isConfirmed) card.remove();
+        });
+    } else if (confirm(message)) {
+        card.remove();
+    }
+}
+
+// ===== Render data lama & inisialisasi =====
 const existingDetails = @json($details);
 existingDetails.forEach(detail => addDetailRow(detail));
-console.log('existingDetails:', existingDetails); // cek di browser console
-console.log('jumlah detail:', existingDetails.length);
 
-// Init select2 semua sekaligus setelah semua detail ter-render
 $('.select2-product').select2({
     placeholder: '-- Pilih Produk --',
     allowClear: true,
     width: '100%'
 });
 
-// Set selected value untuk semua
-existingDetails.forEach((detail, i) => {
-    if (detail.product_uuid) {
-        $('select[name="details['+ i +'][product_uuid]"]').val(detail.product_uuid).trigger('change');
-    }
+$('select.production-code').each(function () {
+    $(this).select2({ tags: true, allowClear: true, width: '100%', placeholder: 'Pilih / ketik kode produksi' });
+    loadCodes(getIndex(this));
 });
 
 document.querySelectorAll('.kartoning-group').forEach(group => {
-    const firstWeightInput = group.querySelector('.weight-input');
-    if (firstWeightInput) calcAvgWeight(firstWeightInput);
+    const inputs = [...group.querySelectorAll('.weight-input')];
+    if (inputs.some(input => input.value !== '')) calcAvgWeight(inputs[0]);
 });
 
-function calcAvgWeight(el) {
-    const group = el.closest('.kartoning-group');
-    if (!group) return;
+document.addEventListener('input', function (e) {
+    if (e.target.classList.contains('weight-input')) calcAvgWeight(e.target);
+});
 
-    const weightInputs = group.querySelectorAll('.weight-input');
-    const avgInput = group.querySelector('.avg-weight');
+$(document).on('change', 'select[name$="[product_uuid]"]', function () {
+    const i = getIndex(this);
+    $(`select[name="details[${i}][production_code]"]`).val('').trigger('change');
+    loadCodes(i);
+});
 
-    let total = 0;
-    let count = 0;
-    weightInputs.forEach(input => {
-        const val = parseFloat(input.value);
-        if (!isNaN(val)) {
-            total += val;
-            count++;
-        }
+$('input[name="date"]').on('change', function () {
+    $('select[name$="[product_uuid]"]').each(function () { loadCodes(getIndex(this)); });
+});
+
+$(document).on('change', 'select.production-code', function () {
+    const match = $(this).find(':selected').text().match(/[A-Z]{2}\d{2}/i);
+    const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : '';
+    $(this).closest('.detail-row').find('.best-before').val(result);
+});
+
+// ===== Kompres & validasi upload =====
+const MAX_SIZE_MB = 2;
+const MAX_FILES = 10;
+
+function compressImage(file, quality = 0.5) {
+    return new Promise((resolve, reject) => {
+        if (!file.type.startsWith('image/')) return resolve(file);
+
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Gagal membaca file: ' + file.name));
+        reader.onload = e => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('Format gambar tidak didukung: ' + file.name));
+            img.onload = () => {
+                const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+                const canvas = document.createElement('canvas');
+                canvas.width = img.width * scale;
+                canvas.height = img.height * scale;
+                canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+
+                canvas.toBlob(blob => {
+                    if (!blob) return reject(new Error('Gagal mengompres: ' + file.name));
+                    resolve(new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' }));
+                }, 'image/jpeg', quality);
+            };
+            img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
     });
-    avgInput.value = count > 0 ? (total / count).toFixed(2) : '';
 }
 
-document.addEventListener("input", function(e){
-    if (e.target.classList.contains("weight-input")) {
-        calcAvgWeight(e.target);
-    }
-});
+document.getElementById('reportFreezPackagingForm').addEventListener('submit', async function (e) {
+    e.preventDefault();
 
-document.addEventListener('click', function(e) {
+    const form = this;
+    const button = form.querySelector('button[type="submit"]');
+    const label = button.innerHTML;
+    const fileInputs = form.querySelectorAll('input[type="file"]');
+    const restore = () => { button.disabled = false; button.innerHTML = label; };
 
-    if (e.target.matches('.add-temp')) {
-
-        const wrapper = e.target.closest('.actual-temp-wrapper');
-        const inputName = wrapper.querySelector('input').name;
-
-        const tempRow = document.createElement('div');
-        tempRow.className = 'input-group mb-2';
-
-        tempRow.innerHTML = `
-            <input type="number"
-                step="0.0000001"
-                name="${inputName}"
-                class="form-control">
-
-            <button type="button"
-                class="btn btn-danger remove-temp">
-                -
-            </button>
-        `;
-
-        wrapper.insertBefore(tempRow, e.target);
-
-        return;
+    for (const input of fileInputs) {
+        if (input.files.length > MAX_FILES) {
+            alert(`Maksimal ${MAX_FILES} foto per bagian dokumentasi.`);
+            return;
+        }
     }
 
-    if (e.target.matches('.remove-temp')) {
-        e.target.closest('.input-group').remove();
-    }
-});
+    button.disabled = true;
+    button.textContent = 'Mengompres & menyimpan...';
 
-// ===== Compress & Validasi Upload File =====
-    const MAX_SIZE_MB = 2;
-    const MAX_FILES = 10;
-    const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024;
-    const COMPRESS_QUALITY = 0.5; // 70% kualitas JPEG
-
-    // Fungsi compress 1 file gambar
-    function compressImage(file, quality) {
-        return new Promise((resolve, reject) => {
-            if (!file.type.startsWith('image/')) {
-                resolve(file);
-                return;
-            }
-
-            const reader = new FileReader();
-            reader.onerror = () => reject(new Error('Gagal membaca file: ' + file.name));
-
-            reader.onload = function(e) {
-                const img = new Image();
-                img.onerror = () => reject(new Error('Format gambar tidak didukung: ' + file.name));
-
-                img.onload = function() {
-                    let width = img.width;
-                    let height = img.height;
-                    const MAX_DIMENSION = 1024;
-
-                    if (width > height) {
-                        if (width > MAX_DIMENSION) {
-                            height *= MAX_DIMENSION / width;
-                            width = MAX_DIMENSION;
-                        }
-                    } else {
-                        if (height > MAX_DIMENSION) {
-                            width *= MAX_DIMENSION / height;
-                            height = MAX_DIMENSION;
-                        }
-                    }
-
-                    const canvas = document.createElement('canvas');
-                    canvas.width = width;
-                    canvas.height = height;
-                    const ctx = canvas.getContext('2d');
-                    ctx.drawImage(img, 0, 0, width, height);
-
-                    canvas.toBlob(function(blob) {
-                        if (!blob) {
-                            reject(new Error('Gagal mengompres: ' + file.name));
-                            return;
-                        }
-                        resolve(new File(
-                            [blob],
-                            file.name.replace(/\.[^.]+$/, '.jpg'),
-                            { type: 'image/jpeg' }
-                        ));
-                    }, 'image/jpeg', quality);
-                };
-
-                img.src = e.target.result;
-            };
-
-            reader.readAsDataURL(file);
-        });
-    }
-
-    document.getElementById('reportFreezPackagingForm').addEventListener('submit', async function(e) {
-        e.preventDefault();
-        const form = this;
-        const submitBtn = form.querySelector('button[type="submit"]');
-        const fileInputs = form.querySelectorAll('input[type="file"][name*="[documentation]"]');
-
-        // Validasi jumlah file
+    try {
         for (const input of fileInputs) {
-            if (input.files && input.files.length > MAX_FILES) {
-                alert(`Maksimal ${MAX_FILES} foto per detail produk.`);
-                return;
-            }
-        }
+            if (!input.files.length) continue;
 
-        if (submitBtn) {
-            submitBtn.disabled = true;
-            submitBtn.textContent = 'Mengompres & menyimpan...';
-        }
+            const transfer = new DataTransfer();
 
-        try {
-            for (const input of fileInputs) {
-                if (!input.files || !input.files.length) continue;
-
-                const dataTransfer = new DataTransfer();
-
-                for (const file of input.files) {
-                    let processedFile;
-                    try {
-                        processedFile = await compressImage(file, COMPRESS_QUALITY);
-                    } catch (err) {
-                        console.warn('Compress gagal, pakai file asli:', file.name, err);
-                        processedFile = file; // fallback, jangan sampai macet
-                    }
-
-                    if (processedFile.size > MAX_SIZE_BYTES) {
-                        alert(`File "${file.name}" masih lebih dari ${MAX_SIZE_MB}MB setelah dikompres.`);
-                        submitBtn.disabled = false;
-                        submitBtn.textContent = 'Simpan';
-                        return;
-                    }
-
-                    dataTransfer.items.add(processedFile);
+            for (const file of input.files) {
+                let processed = file;
+                try {
+                    processed = await compressImage(file);
+                } catch (err) {
+                    console.warn('Kompres gagal, pakai file asli:', file.name, err);
                 }
 
-                input.files = dataTransfer.files;
+                if (processed.size > MAX_SIZE_MB * 1024 * 1024) {
+                    alert(`File "${file.name}" masih lebih dari ${MAX_SIZE_MB}MB setelah dikompres.`);
+                    restore();
+                    return;
+                }
+
+                transfer.items.add(processed);
             }
 
-            form.submit();
-        } catch (err) {
-            console.error(err);
-            alert('Terjadi kesalahan saat memproses gambar.');
-            submitBtn.disabled = false;
-            submitBtn.textContent = 'Simpan';
+            input.files = transfer.files;
         }
-    });
 
-    function confirmRemoveDetail(btn) {
-        const card = btn.closest('.card');
-        const message = 'Detail produk ini akan dihapus setelah Anda klik "Update". Lanjutkan?';
-
-        if (typeof Swal !== 'undefined') {
-            Swal.fire({
-                title: 'Hapus detail?',
-                text: message,
-                icon: 'warning',
-                showCancelButton: true,
-                confirmButtonColor: '#dc3545',
-                confirmButtonText: 'Ya, hapus',
-                cancelButtonText: 'Batal'
-            }).then(result => {
-                if (result.isConfirmed) card.remove();
-            });
-        } else if (confirm(message)) {
-            card.remove();
-        }
+        form.submit();
+    } catch (err) {
+        console.error(err);
+        alert('Terjadi kesalahan saat memproses gambar.');
+        restore();
     }
-
-
-    
-
+});
 </script>
 @endsection

@@ -27,6 +27,7 @@ class DetailFreezPackaging extends Model implements Auditable
         'gramase',
         'release_status',
         'notes',
+        'source_type', 'source_uuid',
     ];
 
     protected $auditEvents = [
@@ -36,7 +37,9 @@ class DetailFreezPackaging extends Model implements Auditable
     protected static function boot()
     {
         parent::boot();
-        static::creating(fn($model) => $model->uuid = Str::uuid());
+        static::creating(function ($model) {
+            if (empty($model->uuid)) $model->uuid = (string) Str::uuid();
+        });
     }
 
     public function report()
@@ -75,5 +78,17 @@ class DetailFreezPackaging extends Model implements Auditable
             'detail_uuid',
             'uuid'
         );
+    }
+
+    public function source()
+    {
+        return $this->morphTo('source', 'source_type', 'source_uuid', 'uuid');
+    }
+
+    public function scopeUsingSource($query, string $type, array $uuids)
+    {
+        return $query->where('source_type', $type)
+            ->whereIn('source_uuid', $uuids)
+            ->whereHas('report', fn ($r) => $r->where('is_audit', false));
     }
 }

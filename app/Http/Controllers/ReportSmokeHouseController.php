@@ -13,7 +13,9 @@ use App\Models\DetailSmokeHouseReworkStep;
 use App\Models\DetailSmokeHouseSensory;
 use App\Models\MasterSmokeHouse;
 use App\Models\MasterSmokeHouseStep;
+use App\Models\DetailWeightStuffer;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Milon\Barcode\Facades\DNS2DFacade; // sesuaikan kalau pakai simplesoftwareio/simple-qrcode
@@ -26,10 +28,12 @@ use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\SmokeHouseExport;
 use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
+use Illuminate\Validation\ValidationException;
+use App\Http\Controllers\Concerns\GuardsLinkedSources;
 
 class ReportSmokeHouseController extends Controller
 {
-    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController;
+    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController, GuardsLinkedSources;
 
     protected function auditModel(): string { return ReportSmokeHouse::class; }
     protected function auditRoutePrefix(): string { return 'report-smoke-houses'; }
@@ -250,9 +254,9 @@ class ReportSmokeHouseController extends Controller
 
         DB::transaction(function () use ($validated) {
 
-        $shift = auth()->user()->hasRole('QC Inspector')
-        ? session('shift_number') . '-' . session('shift_group')
-        : ($request->shift ?? 'NON-SHIFT');
+            $shift = auth()->user()->hasRole('QC Inspector')
+                ? session('shift_number') . '-' . session('shift_group')
+                : ($validated['shift'] ?? 'NON-SHIFT');
 
             $report = ReportSmokeHouse::create([
                 'area_uuid' => Auth::user()->area_uuid,
@@ -265,12 +269,22 @@ class ReportSmokeHouseController extends Controller
 
             foreach ($validated['details'] as $detailData) {
 
+                $src = $this->resolveProdCode($detailData['production_code'] ?? null, $detailData['product_uuid'] ?? null);
+
+                if ($src['prod_code'] === null) {
+                    throw ValidationException::withMessages([
+                        'details' => 'Kode produksi tidak valid / tidak sesuai dengan produk.',
+                    ]);
+                }
+
                 $detail = DetailSmokeHouse::create([
                     'report_uuid' => $report->uuid,
                     'master_uuid' => $detailData['master_uuid'] ?: null,
                     'product_uuid' => $detailData['product_uuid'],
                     'machine_name' => $detailData['machine_name'],
-                    'production_code' => $detailData['production_code'],
+                    'production_code' => $src['prod_code'],
+                    'source_type'     => $src['source_type'],
+                    'source_uuid'     => $src['source_uuid'],
                     'gramase' => $detailData['gramase'] ?? null,
                     'smoke_house_no' => $detailData['smoke_house_no'],
                     'trolley_count' => $detailData['trolley_count'],
@@ -358,6 +372,58 @@ class ReportSmokeHouseController extends Controller
             ->with('success', 'Report Smoke House berhasil disimpan.');
     }
 
+    private const PROD_CODE_LOOKBACK_DAYS = 1;
+
+    public function getProdCodeOptions(Request $request)
+    {
+        $productName = Product::where('uuid', $request->product_uuid)->value('product_name');
+        if (!$productName) {
+            return response()->json([]);
+        }
+
+        $to   = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
+        $from = $to->copy()->subDays(self::PROD_CODE_LOOKBACK_DAYS);
+
+        $rows = DetailWeightStuffer::with('report:uuid,date')
+            ->whereHas('product', fn ($q) => $q->where('product_name', $productName))
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->whereHas('report', fn ($q) => $q->where('is_audit', false)
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get();
+
+        return response()->json(
+            $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
+                ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
+                ->map(fn ($d) => ['value' => 'stuffer:' . $d->uuid, 'text' => $d->production_code])
+                ->values()
+        );
+    }
+
+    private function resolveProdCode(?string $raw, ?string $productUuid): array
+    {
+        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $raw    = trim((string) $raw);
+        $prefix = 'stuffer:';
+
+        if ($raw === '') return $none;
+
+        if (str_starts_with($raw, $prefix)) {
+            $src = DetailWeightStuffer::with('product')
+                ->where('uuid', substr($raw, strlen($prefix)))
+                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                ->first();
+
+            $name = fn ($v) => mb_strtolower(trim((string) $v));
+            $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
+
+            return ($src && $name($src->product?->product_name) === $name($rowProduct))
+                ? ['prod_code' => $src->production_code, 'source_type' => 'stuffer', 'source_uuid' => $src->uuid]
+                : $none;
+        }
+
+        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null]; // ketik manual
+    }
+
     public function edit($uuid)
     {
         $report = ReportSmokeHouse::with([
@@ -386,6 +452,7 @@ class ReportSmokeHouseController extends Controller
             'date' => 'required|date',
             'shift' => 'required|string',
             'notes' => 'nullable|string',
+            'details.*.uuid' => 'nullable|string',
 
             'details' => 'required|array|min:1',
             'details.*.master_uuid' => 'nullable|exists:master_smoke_houses,uuid',
@@ -438,11 +505,33 @@ class ReportSmokeHouseController extends Controller
         ]);
 
         $report = ReportSmokeHouse::with('details.steps', 'details.reworks.steps', 'details.sensories')
-                ->firstWhere('uuid', $uuid);
+            ->firstWhere('uuid', $uuid);
 
-            abort_if(!$report, 404);
+        abort_if(!$report, 404);
 
-        DB::transaction(function () use ($validated, $report) {
+        $oldUuids  = $report->details->pluck('uuid')->all();
+        $keptUuids = collect($validated['details'])->pluck('uuid')->filter()->intersect($oldUuids)->values()->all();
+        $removedUuids = array_values(array_diff($oldUuids, $keptUuids));
+
+        if (!$report->is_audit) {
+            $this->abortIfUsedInPackaging($removedUuids);
+            $this->abortIfUsedInTofu($removedUuids);
+        }
+
+        $sources = [];
+        foreach ($validated['details'] as $i => $d) {
+            $src = $this->resolveProdCode($d['production_code'] ?? null, $d['product_uuid'] ?? null);
+
+            if ($src['prod_code'] === null) {
+                throw ValidationException::withMessages([
+                    'details' => 'Kode produksi tidak valid / tidak sesuai dengan produk.',
+                ]);
+            }
+
+            $sources[$i] = $src;
+        }
+
+        DB::transaction(function () use ($validated, $report, $sources, $oldUuids) {
 
             $shift = auth()->user()->hasRole('QC Inspector')
                 ? session('shift_number') . '-' . session('shift_group')
@@ -472,14 +561,19 @@ class ReportSmokeHouseController extends Controller
             }
 
             // ===== Recreate semua detail baru (persis logic store()) =====
-            foreach ($validated['details'] as $detailData) {
+            foreach ($validated['details'] as $i => $detailData) {
 
                 $detail = DetailSmokeHouse::create([
                     'report_uuid' => $report->uuid,
+                    'uuid' => in_array($detailData['uuid'] ?? null, $oldUuids, true)
+                    ? $detailData['uuid']
+                    : (string) Str::uuid(),
                     'master_uuid' => $detailData['master_uuid'] ?: null,
                     'product_uuid' => $detailData['product_uuid'],
                     'machine_name' => $detailData['machine_name'],
-                    'production_code' => $detailData['production_code'],
+                    'production_code' => $sources[$i]['prod_code'],
+                    'source_type'     => $sources[$i]['source_type'],
+                    'source_uuid'     => $sources[$i]['source_uuid'],
                     'gramase' => $detailData['gramase'] ?? null,
                     'smoke_house_no' => $detailData['smoke_house_no'],
                     'trolley_count' => $detailData['trolley_count'],
@@ -573,10 +667,20 @@ class ReportSmokeHouseController extends Controller
 
         abort_if(!$report, 404);
 
+        try {
+            if (!$report->is_audit) {
+                $uuids = $report->details()->pluck('uuid')->all();
+                $this->abortIfUsedInPackaging($uuids);
+                $this->abortIfUsedInTofu($uuids);
+            }
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
+
         $report->delete();
 
         return redirect()
-            ->route('report-smoke-houses.index')
+            ->route($report->is_audit ? 'report-smoke-houses.audit' : 'report-smoke-houses.index')
             ->with('success', 'Report Smoke House berhasil dihapus.');
     }
 

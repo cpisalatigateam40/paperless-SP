@@ -25,7 +25,8 @@ class DetailMdProduct extends Model implements Auditable
         'verification',
         'process_type',
         'status',
-        'is_test_piece'
+        'is_test_piece',
+        'source_type', 'source_uuid',
     ];
 
     protected $auditEvents = [
@@ -50,5 +51,17 @@ class DetailMdProduct extends Model implements Auditable
     public function positions()
     {
         return $this->hasMany(PositionMdProduct::class, 'detail_uuid', 'uuid');
+    }
+
+    public function source()
+    {
+        return $this->morphTo('source', 'source_type', 'source_uuid', 'uuid');
+    }
+
+    public function scopeUsingSource($query, string $type, array $uuids)
+    {
+        return $query->where('source_type', $type)
+            ->whereIn('source_uuid', $uuids)
+            ->whereHas('report', fn ($r) => $r->where('is_audit', false));
     }
 }

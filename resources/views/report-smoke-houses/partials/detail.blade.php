@@ -23,6 +23,8 @@ $showeringSteps = $isEdit ? $detail->steps->where('process_name', $SHOWERING_PRO
         <input type="hidden" name="details[{{ $index }}][master_uuid]" class="master-uuid"
             value="{{ old("details.$index.master_uuid", $masterUuid) }}">
 
+        <input type="hidden" name="details[{{ $index }}][uuid]" value="{{ $detail->uuid ?? '' }}">
+
         <div class="row">
             <div class="col-md-6 mb-3">
                 <label class="form-label">Nama Produk</label>
@@ -51,11 +53,23 @@ $showeringSteps = $isEdit ? $detail->steps->where('process_name', $SHOWERING_PRO
                 </select>
             </div>
 
+            @php
+                $prodCodeValue = ($isEdit && $detail->source_type === 'stuffer')
+                    ? 'stuffer:' . $detail->source_uuid
+                    : ($detail->production_code ?? '');
+                $prodCodeValue = old("details.$index.production_code", $prodCodeValue);
+                $prodCodeText  = $isEdit ? $detail->production_code : $prodCodeValue;
+            @endphp
+
             <div class="col-md-6 mb-3">
                 <label class="form-label">Kode Produksi</label>
-                <input type="text" class="form-control" name="details[{{ $index }}][production_code]"
-                    value="{{ old("details.$index.production_code",$detail->production_code ?? '') }}"
-                    placeholder="mis: PJ27301CC0" required>
+                <select class="form-select form-control prod-code-select"
+                    name="details[{{ $index }}][production_code]" required>
+                    <option value="">Pilih / ketik kode produksi</option>
+                    @if($prodCodeValue !== '')
+                    <option value="{{ $prodCodeValue }}" selected>{{ $prodCodeText }}</option>
+                    @endif
+                </select>
             </div>
 
             <div class="col-md-6 mb-3">

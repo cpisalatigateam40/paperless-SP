@@ -9,6 +9,8 @@ use App\Models\TofuProductInfo;
 use App\Models\TofuWeightVerif;
 use App\Models\Area;
 use App\Models\TofuDefectVerif;
+use Illuminate\Support\Facades\DB;
+use App\Models\DetailSmokeHouse;
 use Illuminate\Support\Facades\Auth;
 use Barryvdh\DomPDF\Facade\Pdf;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
@@ -210,11 +212,14 @@ class ReportTofuVerifController extends Controller
         ]);
 
         foreach ($request->products ?? [] as $product) {
+            $src = $this->resolveProdCode($product['production_code'] ?? null);
             // Simpan product info
             $productInfo = TofuProductInfo::create([
                 'uuid' => Str::uuid(),
                 'report_uuid' => $report->uuid,
-                'production_code' => $product['production_code'] ?? null,
+                'production_code' => $src['prod_code'],
+                'source_type'     => $src['source_type'],
+                'source_uuid'     => $src['source_uuid'],
                 'expired_date' => $product['expired_date'] ?? null,
                 'sample_amount' => $product['sample_amount'] ?? null,
             ]);
@@ -249,6 +254,48 @@ class ReportTofuVerifController extends Controller
         return redirect()->route('report_tofu_verifs.index')->with('success', 'Report successfully saved.');
     }
 
+    private const PROD_CODE_LOOKBACK_DAYS = 1; // hari ini + kemarin
+
+    public function getProdCodeOptions(Request $request)
+    {
+        $to   = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
+        $from = $to->copy()->subDays(self::PROD_CODE_LOOKBACK_DAYS);
+
+        $rows = DetailSmokeHouse::with('report:uuid,date')
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->whereHas('report', fn ($q) => $q->where('is_audit', false)
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get();
+
+        return response()->json(
+            $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
+                ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
+                ->map(fn ($d) => ['value' => 'smoke_house:' . $d->uuid, 'text' => $d->production_code])
+                ->values()
+        );
+    }
+
+    private function resolveProdCode(?string $raw): array
+    {
+        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $raw    = trim((string) $raw);
+        $prefix = 'smoke_house:';
+
+        if ($raw === '') return $none;
+
+        if (str_starts_with($raw, $prefix)) {
+            $src = DetailSmokeHouse::where('uuid', substr($raw, strlen($prefix)))
+                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                ->first();
+
+            return $src
+                ? ['prod_code' => $src->production_code, 'source_type' => 'smoke_house', 'source_uuid' => $src->uuid]
+                : $none;
+        }
+
+        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null];
+    }
+
     public function destroy($uuid)
     {
         $report = ReportTofuVerif::where('uuid', $uuid)->firstOrFail();
@@ -276,54 +323,67 @@ class ReportTofuVerifController extends Controller
     {
         $report = ReportTofuVerif::where('uuid', $uuid)->firstOrFail();
 
-        // Hapus semua verifikasi & produk lama
-        TofuWeightVerif::where('report_uuid', $report->uuid)->delete();
-        TofuDefectVerif::where('report_uuid', $report->uuid)->delete();
-        TofuProductInfo::where('report_uuid', $report->uuid)->delete();
+        DB::transaction(function () use ($request, $report) {
 
-        // Simpan ulang semua produk dan verifikasinya
-        foreach ($request->products ?? [] as $product) {
-            // Simpan product info
-            $productInfo = TofuProductInfo::create([
-                'uuid' => Str::uuid(),
-                'report_uuid' => $report->uuid,
-                'production_code' => $product['production_code'] ?? null,
-                'expired_date' => $product['expired_date'] ?? null,
-                'sample_amount' => $product['sample_amount'] ?? null,
+            $report->update([
+                'date'  => $request->date,
+                'shift' => $request->shift,
             ]);
 
-            // Simpan verifikasi berat
-            foreach ($product['weight_verifs'] ?? [] as $category => $data) {
-                TofuWeightVerif::create([
-                    'uuid' => Str::uuid(),
-                    'report_uuid' => $report->uuid,
-                    'product_info_uuid' => $productInfo->uuid,
-                    'weight_category' => $category,
-                    'turus' => $data['turus'] ?? null,
-                    'total' => $data['total'] ?? null,
-                    'percentage' => $data['percentage'] ?? null,
-                ]);
-            }
+            $oldUuids = TofuProductInfo::where('report_uuid', $report->uuid)->pluck('uuid')->all();
 
-            // Simpan verifikasi defect
-            foreach ($product['defect_verifs'] ?? [] as $type => $data) {
-                TofuDefectVerif::create([
-                    'uuid' => Str::uuid(),
-                    'report_uuid' => $report->uuid,
-                    'product_info_uuid' => $productInfo->uuid,
-                    'defect_type' => $type,
-                    'turus' => $data['turus'] ?? null,
-                    'total' => $data['total'] ?? null,
-                    'percentage' => $data['percentage'] ?? null,
+            // Hapus semua verifikasi & produk lama
+            TofuWeightVerif::where('report_uuid', $report->uuid)->delete();
+            TofuDefectVerif::where('report_uuid', $report->uuid)->delete();
+            TofuProductInfo::where('report_uuid', $report->uuid)->delete();
+
+            // Simpan ulang semua produk dan verifikasinya
+            foreach ($request->products ?? [] as $product) {
+                $src = $this->resolveProdCode($product['production_code'] ?? null);
+
+                $productInfo = TofuProductInfo::create([
+                    'uuid' => in_array($product['uuid'] ?? null, $oldUuids, true)
+                        ? $product['uuid']
+                        : (string) Str::uuid(),
+                    'report_uuid'     => $report->uuid,
+                    'production_code' => $src['prod_code'],
+                    'source_type'     => $src['source_type'],
+                    'source_uuid'     => $src['source_uuid'],
+                    'expired_date'    => $product['expired_date'] ?? null,
+                    'sample_amount'   => $product['sample_amount'] ?? null,
                 ]);
+
+                foreach ($product['weight_verifs'] ?? [] as $category => $data) {
+                    TofuWeightVerif::create([
+                        'uuid' => Str::uuid(),
+                        'report_uuid' => $report->uuid,
+                        'product_info_uuid' => $productInfo->uuid,
+                        'weight_category' => $category,
+                        'turus' => $data['turus'] ?? null,
+                        'total' => $data['total'] ?? null,
+                        'percentage' => $data['percentage'] ?? null,
+                    ]);
+                }
+
+                foreach ($product['defect_verifs'] ?? [] as $type => $data) {
+                    TofuDefectVerif::create([
+                        'uuid' => Str::uuid(),
+                        'report_uuid' => $report->uuid,
+                        'product_info_uuid' => $productInfo->uuid,
+                        'defect_type' => $type,
+                        'turus' => $data['turus'] ?? null,
+                        'total' => $data['total'] ?? null,
+                        'percentage' => $data['percentage'] ?? null,
+                    ]);
+                }
             }
-        }
+        });
 
         return redirect()
-        ->route($report->is_audit ? 'report_tofu_verifs.audit' : 'report_tofu_verifs.index')
-        ->with('success', $report->is_audit
-            ? 'Data audit berhasil diperbarui.'
-            : 'Data berhasil diperbarui.');
+            ->route($report->is_audit ? 'report_tofu_verifs.audit' : 'report_tofu_verifs.index')
+            ->with('success', $report->is_audit
+                ? 'Data audit berhasil diperbarui.'
+                : 'Data berhasil diperbarui.');
     }
 
     public function approve($id)

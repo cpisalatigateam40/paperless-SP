@@ -25,7 +25,8 @@
 
     <div id="detailContainer" data-index="{{ isset($report) ? $report->details->count() : 1 }}"
         data-route-machines="{{ route('report-smoke-houses.machines', ['product_uuid' => '__PRODUCT__']) }}"
-        data-route-steps="{{ route('report-smoke-houses.master-steps', ['master_uuid' => '__MASTER__']) }}">
+        data-route-steps="{{ route('report-smoke-houses.master-steps', ['master_uuid' => '__MASTER__']) }}"
+        data-route-prod-code="{{ route('report-smoke-houses.prod-code-options') }}">
 
         @if(isset($report))
         @foreach($report->details as $i => $detail)

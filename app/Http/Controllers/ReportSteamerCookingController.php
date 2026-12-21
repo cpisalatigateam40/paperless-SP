@@ -7,6 +7,7 @@ use App\Models\SteamerCookingBatch;
 use App\Models\SteamerCookingDetail;
 use App\Models\SteamerCookingCoreTemp;
 use App\Models\SteamerStandard;
+use App\Models\DetailProcessProd;
 use App\Models\Product;
 use App\Models\Area;
 use Illuminate\Http\Request;
@@ -290,10 +291,13 @@ class ReportSteamerCookingController extends Controller
                 ]);
 
                 foreach ($batchData['details'] as $detailData) {
+                    $src = $this->resolveProdCode($detailData['production_code'] ?? null, $validated['product_uuid']);
                     $detail = SteamerCookingDetail::create([
                         'uuid' => Str::uuid(),
                         'batch_uuid' => $batch->uuid,
-                        'production_code' => $detailData['production_code'] ?? null,
+                        'production_code' => $src['prod_code'],
+                        'source_type'     => $src['source_type'],
+                        'source_uuid'     => $src['source_uuid'],
                         'start_process' => $detailData['start_process'] ?? null,
                         'end_process' => $detailData['end_process'] ?? null,
                         'setup_time' => $detailData['setup_time'] ?? null,
@@ -330,6 +334,59 @@ class ReportSteamerCookingController extends Controller
 
         return redirect()->route('report_steamer_cookings.index')
             ->with('success', 'Report berhasil disimpan.');
+    }
+
+    private const PROD_CODE_LOOKBACK_DAYS = 1; // hari ini + kemarin
+
+    public function getProdCodeOptions(Request $request)
+    {
+        $productName = Product::where('uuid', $request->product_uuid)->value('product_name');
+        if (!$productName) {
+            return response()->json([]);
+        }
+
+        $to   = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
+        $from = $to->copy()->subDays(self::PROD_CODE_LOOKBACK_DAYS);
+
+        $rows = DetailProcessProd::with('report:uuid,date')
+            ->whereHas('product', fn ($q) => $q->where('product_name', $productName))
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->whereHas('report', fn ($q) => $q->where('is_audit', false)
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get();
+
+        return response()->json(
+            $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
+                ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
+                ->map(fn ($d) => ['value' => 'process_prod:' . $d->uuid, 'text' => $d->production_code])
+                ->values()
+        );
+    }
+
+    private function resolveProdCode(?string $raw, ?string $productUuid): array
+    {
+        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $raw    = trim((string) $raw);
+        $prefix = 'process_prod:';
+
+        if ($raw === '') return $none;
+
+        if (str_starts_with($raw, $prefix)) {
+            $src = DetailProcessProd::with('product')
+                ->where('uuid', substr($raw, strlen($prefix)))
+                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                ->first();
+
+            // produk di baris QM 06 harus sama dengan produk di QM 03
+            $name = fn ($v) => mb_strtolower(trim((string) $v));
+            $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
+
+            return ($src && $name($src->product?->product_name) === $name($rowProduct))
+                ? ['prod_code' => $src->production_code, 'source_type' => 'process_prod', 'source_uuid' => $src->uuid]
+                : $none;
+        }
+
+        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null]; // ketik manual
     }
 
     public function edit(ReportSteamerCooking $report_steamer_cooking)
@@ -467,6 +524,12 @@ class ReportSteamerCookingController extends Controller
 
     public function destroy(ReportSteamerCooking $report_steamer_cooking)
     {
+        // TODO: aktifkan setelah QM 14 ter-link ke QM 10
+        // if (!$report_steamer_cooking->is_audit) {
+        //     $uuids = SteamerCookingDetail::whereHas('batch', fn ($q) => $q->where('report_uuid', $report_steamer_cooking->uuid))->pluck('uuid')->all();
+        //     $this->abortIfUsedInXxx($uuids);
+        // }
+
         $report_steamer_cooking->delete(); // cascade ke batches -> details -> core_temps
 
         return redirect()->route('report_steamer_cookings.index')

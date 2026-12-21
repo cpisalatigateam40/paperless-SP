@@ -29,6 +29,14 @@ class AppServiceProvider extends ServiceProvider
             'scale' => Scale::class,
             'thermometer' => Thermometer::class,
             'rm_arrival' => \App\Models\DetailRmArrival::class,
+            'thawing' => \App\Models\DetailThawing::class,
+            'emulsion' => \App\Models\HeaderEmulsionMaking::class,
+            'process_prod' => \App\Models\DetailProcessProd::class,
+            'stuffer' => \App\Models\DetailWeightStuffer::class,
+            'smoke_house' => \App\Models\DetailSmokeHouse::class,
+            'packaging_verif' => \App\Models\DetailPackagingVerif::class,
+            'md_product' => \App\Models\DetailMdProduct::class,
+            'boiling_tank' => \App\Models\DetailBoilingTank::class,
         ]);
     }
 }

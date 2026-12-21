@@ -55,6 +55,8 @@
 
                     <div class="detail-item card p-3" style="margin-bottom: 4rem;">
 
+                        <input type="hidden" name="details[{{ $i }}][uuid]" value="{{ $detail->uuid }}">
+
                         <div class="row">
 
                             <div class="col-md-6 mb-3">

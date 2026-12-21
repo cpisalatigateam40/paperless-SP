@@ -38,4 +38,9 @@ class HeaderEmulsionMaking extends Model implements Auditable
     {
         return $this->hasMany(AgingEmulsionMaking::class, 'header_uuid', 'uuid');
     }
+
+    public function usedInProduction()
+    {
+        return $this->morphMany(ItemDetailProd::class, 'source', 'source_type', 'source_uuid', 'uuid');
+    }
 }

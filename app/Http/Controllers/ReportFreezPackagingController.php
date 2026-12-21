@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Models\ReportFreezPackaging;
 use App\Models\DetailFreezPackaging;
+use App\Models\DetailMdProduct;
 use App\Models\DataFreezing;
 use App\Models\DataCartoning;
 use App\Models\Area;
@@ -244,10 +245,14 @@ class ReportFreezPackagingController extends Controller
 
             // Simpan detail, freezing, dan kartoning
             foreach ($request->details as $key => $detail) {
+                $src = $this->resolveProdCode($detail['production_code'] ?? null, $detail['product_uuid'] ?? null);
+
                 $detailModel = $report->details()->create([
                     'uuid' => Str::uuid(),
                     'product_uuid' => $detail['product_uuid'],
-                    'production_code' => $detail['production_code'],
+                    'production_code' => $src['prod_code'],
+                    'source_type'     => $src['source_type'],
+                    'source_uuid'     => $src['source_uuid'],
                     'best_before' => $detail['best_before'],
                     'start_time' => $detail['start_time'] ?? null,
                     'end_time' => $detail['end_time'] ?? null,
@@ -359,6 +364,56 @@ class ReportFreezPackagingController extends Controller
         }
     }
 
+    private const PROD_CODE_LOOKBACK_DAYS = 1; // hari ini + kemarin
+
+    public function getProdCodeOptions(Request $request)
+    {
+        $productName = Product::where('uuid', $request->product_uuid)->value('product_name');
+        if (!$productName) return response()->json([]);
+
+        $to   = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
+        $from = $to->copy()->subDays(self::PROD_CODE_LOOKBACK_DAYS);
+
+        $rows = DetailMdProduct::with('report:uuid,date')
+            ->whereHas('product', fn ($q) => $q->where('product_name', $productName))
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->whereHas('report', fn ($q) => $q->where('is_audit', false)
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get();
+
+        return response()->json(
+            $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
+                ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
+                ->map(fn ($d) => ['value' => 'md_product:' . $d->uuid, 'text' => $d->production_code])
+                ->values()
+        );
+    }
+
+    private function resolveProdCode(?string $raw, ?string $productUuid): array
+    {
+        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $raw    = trim((string) $raw);
+        $prefix = 'md_product:';
+
+        if ($raw === '') return $none;
+
+        if (str_starts_with($raw, $prefix)) {
+            $src = DetailMdProduct::with('product')
+                ->where('uuid', substr($raw, strlen($prefix)))
+                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                ->first();
+
+            $name = fn ($v) => mb_strtolower(trim((string) $v));
+            $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
+
+            return ($src && $name($src->product?->product_name) === $name($rowProduct))
+                ? ['prod_code' => $src->production_code, 'source_type' => 'md_product', 'source_uuid' => $src->uuid]
+                : $none;
+        }
+
+        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null];
+    }
+
     public function destroy($uuid)
     {
         $report = ReportFreezPackaging::where('uuid', $uuid)->firstOrFail();
@@ -381,10 +436,14 @@ class ReportFreezPackagingController extends Controller
         $details = $request->input('details', []);
 
         foreach ($details as $key => $item) {
+            $src = $this->resolveProdCode($item['production_code'] ?? null, $item['product_uuid'] ?? null);
+
             $detail = new DetailFreezPackaging([
                 'report_uuid' => $report->uuid,
                 'product_uuid' => $item['product_uuid'],
-                'production_code' => $item['production_code'],
+                'production_code' => $src['prod_code'],
+                'source_type'     => $src['source_type'],
+                'source_uuid'     => $src['source_uuid'],
                 'best_before' => $item['best_before'],
                 'start_time' => now()->setTimeFromTimeString($item['start_time']),
                 'end_time' => now()->setTimeFromTimeString($item['end_time']),
@@ -559,77 +618,70 @@ class ReportFreezPackagingController extends Controller
     public function edit($uuid)
     {
         $report = ReportFreezPackaging::with([
+            'details.product',
             'details.freezing.actualTemps',
             'details.kartoning',
             'details.documentations',
-            'details.kartoningDocumentations'
+            'details.kartoningDocumentations',
         ])->where('uuid', $uuid)->firstOrFail();
 
         $areas = Area::all();
-        
-        $products = Product::selectRaw('MIN(uuid) as uuid, product_name, MAX(shelf_life) as shelf_life, MAX(created_at) as created_at')
-        ->groupBy('product_name')
-        ->get();
 
-        // Mapping details beserta relasinya
-        $details = $report->details->map(fn($d) => [
-            'uuid' => $d->uuid,
-            'product_uuid' => $d->product_uuid,
-            'gramase' => $d->gramase ?? $d->product->nett_weight,
-            'production_code' => $d->production_code,
-            'best_before' => $d->best_before,
-            'start_time' => $d->start_time,
-            'end_time' => $d->end_time,
+        $products = Product::selectRaw('MIN(uuid) as uuid, product_name, MAX(shelf_life) as shelf_life, MAX(created_at) as created_at')
+            ->groupBy('product_name')
+            ->get();
+
+        $mapDocs = fn ($docs) => $docs->map(fn ($doc) => [
+            'uuid'  => $doc->uuid,
+            'image' => $doc->image,
+        ])->values()->toArray();
+
+        $details = $report->details->map(fn ($d) => [
+            'uuid'              => $d->uuid,
+            // samakan dengan uuid yang ada di dropdown produk
+            'product_uuid'      => $products->firstWhere('product_name', $d->product?->product_name)?->uuid ?? $d->product_uuid,
+            'gramase'           => $d->gramase ?? $d->product?->nett_weight,
+            'production_code'   => $d->production_code,
+            'source_type'       => $d->source_type,
+            'source_uuid'       => $d->source_uuid,
+            'best_before'       => $d->best_before,
+            'start_time'        => $d->start_time,
+            'end_time'          => $d->end_time,
             'corrective_action' => $d->corrective_action,
-            'release_status' => $d->release_status,
-            'notes' => $d->notes,
-            'verif_after' => $d->verif_after,
-            'documentations' => $d->documentations
-                ->map(fn ($doc) => [
-                    'uuid' => $doc->uuid,
-                    'image' => $doc->image,
-                ])
-                ->values()
-                ->toArray(),
-            'kartoning_documentations' => $d->kartoningDocumentations
-                ->map(fn ($doc) => [
-                    'uuid' => $doc->uuid,
-                    'image' => $doc->image,
-                ])
-                ->values()
-                ->toArray(),
+            'release_status'    => $d->release_status,
+            'notes'             => $d->notes,
+            'verif_after'       => $d->verif_after,
+            'documentations'           => $mapDocs($d->documentations),
+            'kartoning_documentations' => $mapDocs($d->kartoningDocumentations),
             'freezing' => $d->freezing ? [
-                'iqf_machine' => $d->freezing->iqf_machine,
-                'machine_type' => $d->freezing->machine_type,
-                'notes' => $d->freezing->notes,
-                'start_product_temp' => $d->freezing->start_product_temp,
-                'end_product_temp' => $d->freezing->end_product_temp,
-                'actual_temps' => $d->freezing->actualTemps
-                    ->pluck('actual_temp')
-                    ->values()
-                    ->toArray(),
-                'standard_temp' => $d->freezing->standard_temp,
-                'iqf_room_temp' => $d->freezing->iqf_room_temp,
-                'iqf_suction_temp' => $d->freezing->iqf_suction_temp,
+                'iqf_machine'           => $d->freezing->iqf_machine,
+                'machine_type'          => $d->freezing->machine_type,
+                'notes'                 => $d->freezing->notes,
+                'start_product_temp'    => $d->freezing->start_product_temp,
+                'end_product_temp'      => $d->freezing->end_product_temp,
+                'actual_temps'          => $d->freezing->actualTemps->pluck('actual_temp')->values()->toArray(),
+                'standard_temp'         => $d->freezing->standard_temp,
+                'iqf_room_temp'         => $d->freezing->iqf_room_temp,
+                'iqf_suction_temp'      => $d->freezing->iqf_suction_temp,
                 'freezing_time_display' => $d->freezing->freezing_time_display,
-                'freezing_time_actual' => $d->freezing->freezing_time_actual,
+                'freezing_time_actual'  => $d->freezing->freezing_time_actual,
             ] : null,
             'kartoning' => $d->kartoning ? [
-                'carton_condition' => $d->kartoning->carton_condition,
-                'content_bag' => $d->kartoning->content_bag,
-                'content_binded' => $d->kartoning->content_binded,
-                'content_rtg' => $d->kartoning->content_rtg,
+                'carton_code'            => $d->kartoning->carton_code,
+                'carton_condition'       => $d->kartoning->carton_condition,
+                'label_condition'        => $d->kartoning->label_condition,
+                'content_bag'            => $d->kartoning->content_bag,
+                'content_binded'         => $d->kartoning->content_binded,
+                'content_rtg'            => $d->kartoning->content_rtg,
                 'carton_weight_standard' => $d->kartoning->carton_weight_standard,
-                'carton_weight_actual' => $d->kartoning->carton_weight_actual,
-                'weight_1' => $d->kartoning->weight_1,
-                'weight_2' => $d->kartoning->weight_2,
-                'weight_3' => $d->kartoning->weight_3,
-                'weight_4' => $d->kartoning->weight_4,
-                'weight_5' => $d->kartoning->weight_5,
-                'avg_weight' => $d->kartoning->avg_weight,
-                'carton_code' => $d->kartoning->carton_code,
-                'label_condition' => $d->kartoning->label_condition,
-                'notes' => $d->kartoning->notes,
+                'carton_weight_actual'   => $d->kartoning->carton_weight_actual,
+                'weight_1'               => $d->kartoning->weight_1,
+                'weight_2'               => $d->kartoning->weight_2,
+                'weight_3'               => $d->kartoning->weight_3,
+                'weight_4'               => $d->kartoning->weight_4,
+                'weight_5'               => $d->kartoning->weight_5,
+                'avg_weight'             => $d->kartoning->avg_weight,
+                'notes'                  => $d->kartoning->notes,
             ] : null,
         ])->values();
 
@@ -643,6 +695,8 @@ class ReportFreezPackagingController extends Controller
             'details.freezing.actualTemps',
             'details.kartoning'
         ])->where('uuid', $uuid)->firstOrFail();
+
+        $oldUuids  = $report->details->pluck('uuid')->all();
 
         DB::beginTransaction();
 
@@ -702,14 +756,17 @@ class ReportFreezPackagingController extends Controller
             | Simpan detail baru
             |--------------------------------------------------------------------------
             */
-            foreach ($request->details as $key => $detail) {
+            foreach ($request->details ?? [] as $key => $detail) {
 
-                $oldDetailUuid = $detail['uuid'] ?? null;
+            $oldDetailUuid = $detail['uuid'] ?? null;
+            $src = $this->resolveProdCode($detail['production_code'] ?? null, $detail['product_uuid'] ?? null);
 
                 $detailModel = $report->details()->create([
-                    'uuid'              => Str::uuid(),
+                    'uuid' => in_array($oldDetailUuid, $oldUuids, true) ? $oldDetailUuid : (string) Str::uuid(),
                     'product_uuid'      => $detail['product_uuid'],
-                    'production_code'   => $detail['production_code'],
+                    'production_code' => $src['prod_code'],
+                    'source_type'     => $src['source_type'],
+                    'source_uuid'     => $src['source_uuid'],
                     'best_before'       => $detail['best_before'],
                     'start_time'        => $detail['start_time'] ?? null,
                     'end_time'          => $detail['end_time'] ?? null,

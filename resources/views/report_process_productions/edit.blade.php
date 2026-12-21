@@ -137,9 +137,19 @@
                                 </select>
                             </div>
                             <div class="col-md-4 mb-3">
-                                <input type="text" name="prod_code[{{ $item->formulation_uuid }}]"
-                                    value="{{ old('prod_code.'.$item->formulation_uuid, $item->prod_code) }}"
-                                    class="form-control" list="prod-code-list" placeholder="Kode Produksi">
+                                @php
+                                    $savedValue = ($item->source_type && $item->source_uuid)
+                                        ? $item->source_type . ':' . $item->source_uuid
+                                        : $item->prod_code;
+                                @endphp
+                                <select name="prod_code[{{ $item->formulation_uuid }}]"
+                                        class="form-control prod-code-select"
+                                        data-material="{{ $item->formulation?->raw_material_uuid ?? $item->formulation?->premix_uuid }}"
+                                        data-name="{{ $item->material_name ?? $item->formulation?->rawMaterial?->material_name ?? $item->formulation?->premix?->name }}"
+                                        data-selected="{{ $savedValue }}"
+                                        data-selected-text="{{ $item->prod_code }}">
+                                    <option></option>
+                                </select>
                             </div>
                             <div class="col-md-4 mb-3">
                                 <input type="number" step="0.1" name="temperature[{{ $item->formulation_uuid }}]"
@@ -158,7 +168,6 @@
                     @endforeach
                 </div>
 
-                <datalist id="prod-code-list"></datalist>
 
                 <h5 class="mt-4 font-weight-bold">Hasil Proses</h5>
                 <div class="row mb-4">
@@ -388,6 +397,44 @@ function hitungRataRataSuhu() {
     document.getElementById('average_mixture_temp').value = rataRata;
 }
 
+function esc(s) {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function loadProdCodeOptions() {
+    const selects = document.querySelectorAll('.prod-code-select:not([data-ready])');
+    if (!selects.length) return;
+
+    const params = new URLSearchParams();
+    selects.forEach(s => params.append('material_uuids[]', s.dataset.material));
+    selects.forEach(s => params.append('names[' + s.dataset.material + ']', s.dataset.name || ''));   // <-- baru
+    params.append('date', document.querySelector('input[name="date"]').value);
+
+    fetch(@json(route('report_process_productions.getProdCodeOptions')) + '?' + params)
+        .then(r => {
+            if (!r.ok) throw new Error('prod-code-options HTTP ' + r.status);
+            return r.json();
+        })
+        .then(map => {
+            selects.forEach(sel => {
+                (map[sel.dataset.material] || []).forEach(o => sel.add(new Option(o.text, o.value)));
+
+                // pertahankan nilai tersimpan walau di luar rentang tanggal
+                const saved = sel.dataset.selected;
+                if (saved) {
+                    if (![...sel.options].some(o => o.value === saved)) {
+                        sel.add(new Option(sel.dataset.selectedText || saved, saved));
+                    }
+                    sel.value = saved;
+                }
+
+                $(sel).select2({ tags: true, width: '100%', placeholder: 'Kode Produksi', allowClear: true });
+                sel.dataset.ready = '1';
+            });
+        })
+        .catch(err => console.error(err));
+}
+
 ['actual_mixture_temp_1', 'actual_mixture_temp_2', 'actual_mixture_temp_3'].forEach(id => {
     document.getElementById(id).addEventListener('input', hitungRataRataSuhu);
 });
@@ -423,17 +470,7 @@ function initActualWeightListeners() {
 // Bind listener untuk item yang sudah ada dari database saat halaman pertama kali load
 document.addEventListener('DOMContentLoaded', function () {
     initActualWeightListeners();
-
-    fetch(@json(route('report_process_productions.getProdCodeSuggestions')))
-        .then(res => res.json())
-        .then(codes => {
-            const datalist = document.getElementById('prod-code-list');
-            codes.forEach(code => {
-                const opt = document.createElement('option');
-                opt.value = code;
-                datalist.appendChild(opt);
-            });
-        });
+    loadProdCodeOptions();
 });
 
 // ===== Ganti Produk -> reload daftar Formula =====
@@ -488,6 +525,7 @@ document.getElementById('formula-select').addEventListener('change', function() 
             }
 
             initActualWeightListeners();
+            loadProdCodeOptions();
         });
 });
 
@@ -515,7 +553,11 @@ function buildItemHtml(fm, index) {
                     </select>
                 </div>
                 <div class="col-md-4 mb-3">
-                    <input type="text" name="prod_code[${fm.uuid}]" class="form-control" list="prod-code-list" placeholder="Kode Produksi">
+                    <select name="prod_code[${fm.uuid}]" class="form-control prod-code-select"
+                            data-material="${fm.raw_material_uuid || fm.premix_uuid}"
+                            data-name="${esc(name)}">
+                        <option></option>
+                    </select>
                 </div>
                 <div class="col-md-4 mb-3">
                     <input type="number" step="0.1" name="temperature[${fm.uuid}]" class="form-control" placeholder="Suhu (℃)">

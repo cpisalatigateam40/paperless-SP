@@ -24,7 +24,8 @@ class DetailPackagingVerif extends Model implements Auditable
         'upload_qr',
         'upload_ed',
         'upload_md_multi',
-        'gramase'
+        'gramase',
+        'source_type', 'source_uuid',
     ];
 
     protected $auditEvents = [
@@ -48,5 +49,17 @@ class DetailPackagingVerif extends Model implements Auditable
     public function checklist()
     {
         return $this->hasOne(ChecklistPackagingDetail::class, 'detail_uuid', 'uuid');
+    }
+
+    public function source()
+    {
+        return $this->morphTo('source', 'source_type', 'source_uuid', 'uuid');
+    }
+
+    public function scopeUsingSource($query, string $type, array $uuids)
+    {
+        return $query->where('source_type', $type)
+            ->whereIn('source_uuid', $uuids)
+            ->whereHas('report', fn ($r) => $r->where('is_audit', false));
     }
 }

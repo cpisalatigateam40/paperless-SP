@@ -4,6 +4,52 @@ document.addEventListener('DOMContentLoaded', function () {
     const routeMachines = $container.data('route-machines'); // .../__PRODUCT__
     const routeSteps = $container.data('route-steps');       // .../__MASTER__
 
+    const routeProdCode = $container.data('route-prod-code');
+
+    function initProdCodeSelect($detail) {
+        const $sel = $detail.find('.prod-code-select');
+        if (!$sel.length || $sel.hasClass('select2-hidden-accessible')) return;
+
+        $sel.select2({
+            width: '100%',
+            tags: true,
+            allowClear: true,
+            placeholder: 'Pilih / ketik kode produksi',
+            createTag: p => {
+                const t = $.trim(p.term).toUpperCase();
+                return t ? { id: t, text: t } : null;
+            },
+        });
+    }
+
+    function loadProdCodeOptions($detail) {
+        const $sel = $detail.find('.prod-code-select');
+        const productUuid = $detail.find('.product-select').val();
+        const current = $sel.val() || '';
+
+        if (!productUuid) {
+            $sel.empty().append(new Option('', '', false, false)).trigger('change');
+            return;
+        }
+
+        $.get(routeProdCode, { product_uuid: productUuid, date: $('input[name="date"]').val() }, function (rows) {
+            $sel.empty().append(new Option('', '', false, false));
+            rows.forEach(r => $sel.append(new Option(r.text, r.value, false, false)));
+
+            if (rows.some(r => r.value === current)) {
+                $sel.val(current);
+            } else if (current && !current.startsWith('stuffer:')) {
+                $sel.append(new Option(current, current, true, true)); // kode manual dipertahankan
+            }
+            $sel.trigger('change');
+        });
+    }
+
+    // tanggal berubah -> muat ulang opsi di semua blok
+    $(document).on('change', 'input[name="date"]', function () {
+        $container.find('.detail-item').each(function () { loadProdCodeOptions($(this)); });
+    });
+
     // ============ HELPER: format min-max jadi range, atau angka tunggal kalau salah satu kosong ============
     function formatRange(min, max) {
         const hasMin = min !== null && min !== undefined && min !== '';
@@ -55,6 +101,8 @@ document.addEventListener('DOMContentLoaded', function () {
         const detailIndex = $detail.data('index');
         const SHOWERING_PROCESS = 'Showering & Cooling Down';
 
+        initProdCodeSelect($detail);
+
         // --- pilih product -> load machine dari master ---
         $product.off('change').on('change', function () {
             const productUuid = $(this).val();
@@ -63,6 +111,8 @@ document.addEventListener('DOMContentLoaded', function () {
             $stepBody.html('<tr><td colspan="10" class="text-center text-muted">Pilih product & machine</td></tr>');
             $showeringBody.html('<tr><td colspan="9" class="text-center text-muted">Pilih product & machine</td></tr>');
             $masterUuidInput.val('');
+
+            loadProdCodeOptions($detail);
 
             if (!productUuid) {
                 $machine.html('<option value="">Pilih Product dulu</option>');

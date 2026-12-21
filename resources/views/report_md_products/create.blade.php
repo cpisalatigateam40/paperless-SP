@@ -12,6 +12,9 @@
             <h4 class="mb-4">Tambah Verifikasi Kinerja Metal Detector Produk</h4>
         </div>
         <div class="card-body">
+            @if ($errors->any())
+                <div class="alert alert-danger">{{ $errors->first() }}</div>
+            @endif
             <form method="POST" action="{{ route('report_md_products.store') }}">
                 @csrf
 
@@ -85,7 +88,9 @@
                 <div class="detail-row">
                     <div class="mb-3">
                         <label>Kode Produksi</label>
-                        <input type="text" name="details[0][production_code]" class="form-control production-code" placeholder="mis: QG23801AA0">
+                        <select name="details[0][production_code]" class="form-control production-code">
+                            <option value=""></option>
+                        </select>
                     </div>
                     <div class="mb-3">
                         <label>Best Before</label>
@@ -228,7 +233,9 @@ function addDetail() {
         <div class="detail-row">
             <div class="mb-3">
                 <label>Kode Produksi</label>
-                <input type="text" name="details[${detailIndex}][production_code]" class="form-control production-code" placeholder="mis: QG23801AA0">
+                <select name="details[${detailIndex}][production_code]" class="form-control production-code">
+                    <option value=""></option>
+                </select>
             </div>
             <div class="mb-3">
                 <label>Best Before</label>
@@ -301,6 +308,7 @@ function addDetail() {
     </div>
     `;
     document.getElementById('details-wrapper').insertAdjacentHTML('beforeend', html);
+    initCodeSelect($('#details-wrapper select.production-code').last());
     detailIndex++;
 }
 
@@ -391,24 +399,47 @@ function calculateExpirationDate(batchCode, expirationMonths) {
 }
 
 
-document.addEventListener('input', function (e) {
-    if (!e.target.classList.contains('production-code')) return;
+function initCodeSelect($el) {
+    $el.select2({ tags: true, allowClear: true, width: '100%', placeholder: 'Pilih / ketik kode produksi' });
+}
 
-    const row = e.target.closest('.detail-row');
-    const bestBeforeInput = row.querySelector('.best-before');
+function loadCodes(index) {
+    const $product = $(`select[name="details[${index}][product_uuid]"]`);
+    const $code = $(`select[name="details[${index}][production_code]"]`);
+    const productUuid = $product.val();
 
-    // ambil QA01
-    const match = e.target.value.match(/([A-Z]{2}\d{2})/i);
-    if (!match) {
-        bestBeforeInput.value = '';
-        return;
-    }
+    $code.empty().append(new Option('', '')).val('').trigger('change.select2');
+    if (!productUuid || productUuid === 'test-pieces') return;
 
-    const batchCode = match[1].toUpperCase();
-    const expirationMonths = 24;
+    $.get(@json(route('report_md_products.packaging_options')), {
+        product_uuid: productUuid,
+        date: $('input[name="date"]').val()
+    }, function (rows) {
+        if ($product.val() !== productUuid) return;
+        rows.forEach(r => $code.append(new Option(r.text, r.value, false, false)));
+    });
+}
 
-    const result = calculateExpirationDate(batchCode, expirationMonths);
-    bestBeforeInput.value = result ? result.expiration_date : '';
+$(function () {
+    $('select.production-code').each(function () { initCodeSelect($(this)); });
+});
+
+$(document).on('change', 'select[name$="[product_uuid]"]', function () {
+    loadCodes(this.name.match(/details\[(\d+)\]/)[1]);
+});
+
+$('input[name="date"]').on('change', function () {
+    $('select[name$="[product_uuid]"]').each(function () {
+        loadCodes(this.name.match(/details\[(\d+)\]/)[1]);
+    });
+});
+
+$(document).on('change', 'select.production-code', function () {
+    const $opt = $(this).find(':selected');
+    const code = $opt.text();
+    const match = code.match(/[A-Z]{2}\d{2}/i);
+    const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
+    $(this).closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
 });
 </script>
 @endsection

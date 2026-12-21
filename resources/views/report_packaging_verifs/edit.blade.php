@@ -47,6 +47,7 @@
                 @foreach($details as $i => $detail)
                 <div class="detail-item border rounded p-3 mb-4">
                     <div class="d-flex justify-content-between align-items-center mb-3">
+                        <input type="hidden" name="details[{{ $i }}][uuid]" value="{{ $detail->uuid }}">
                         <strong>Detail #<span class="detail-number">{{ $loop->iteration }}</span></strong>
                         <button type="button" class="btn btn-sm btn-danger btn-remove-detail">
                             <i class="fas fa-trash"></i> Hapus
@@ -75,9 +76,17 @@
                                     @endforeach
                                 </select>
                             </td>
+                            @php
+                                $gramaseSaved = ($detail->source_type && $detail->source_uuid)
+                                    ? $detail->source_type . ':' . $detail->source_uuid
+                                    : $detail->gramase;
+                                $gramaseText = $detail->gramase !== null ? (float) $detail->gramase : '';
+                            @endphp
                             <td>
-                                <input type="number" step="0.01" name="details[{{ $i }}][gramase]" class="form-control"
-                                    placeholder="Masukkan gramase" value="{{ $detail->gramase }}" required>
+                                <select name="details[{{ $i }}][gramase]" class="form-control gramase-select"
+                                    data-selected="{{ $gramaseSaved }}" data-selected-text="{{ $gramaseText }}">
+                                    <option></option>
+                                </select>
                             </td>
                             <td>
                                 <input type="text"
@@ -98,30 +107,6 @@
                     </div>
                     <div class="card-body p-2">
                         <div class="row">
-                            <!-- <div class="col-md-4">
-                                <label class="form-label">Upload MD BPOM</label>
-                                @if($detail->upload_md)
-                                <a href="{{ asset('storage/'.$detail->upload_md) }}" target="_blank"
-                                    class="d-block mb-1 text-primary">Lihat File Lama</a>
-                                @endif
-                                <input type="file" name="details[{{ $i }}][upload_md]" class="form-control">
-                            </div>
-                            <div class="col-md-4">
-                                <label class="form-label">Upload QR Code</label>
-                                @if($detail->upload_qr)
-                                <a href="{{ asset('storage/'.$detail->upload_qr) }}" target="_blank"
-                                    class="d-block mb-1 text-primary">Lihat File Lama</a>
-                                @endif
-                                <input type="file" name="details[{{ $i }}][upload_qr]" class="form-control">
-                            </div>
-                            <div class="col-md-4">
-                                <label class="form-label">Upload Kode Produksi & Best Before</label>
-                                @if($detail->upload_ed)
-                                <a href="{{ asset('storage/'.$detail->upload_ed) }}" target="_blank"
-                                    class="d-block mb-1 text-primary">Lihat File Lama</a>
-                                @endif
-                                <input type="file" name="details[{{ $i }}][upload_ed]" class="form-control">
-                            </div> -->
                             <div class="col-md-4">
                                 <label class="form-label">Upload MD BPOM (Multiple)</label>
 
@@ -573,6 +558,65 @@ document.addEventListener('DOMContentLoaded', function() {
             reader.readAsDataURL(file);
         });
     }
+
+    const gramaseUrl = @json(route('report_packaging_verifs.getGramaseOptions'));
+
+// mode: 'initial' (nilai tersimpan) | 'keep' (pilihan sekarang) | 'reset' (produk diganti)
+function loadGramase(sel, mode) {
+    const row        = sel.closest('tr');
+    const productSel = row.querySelector('.select2-product');
+    const date       = document.querySelector('input[name="date"]').value;
+
+    let keepVal = '', keepText = '';
+    if (mode === 'initial') {
+        keepVal  = sel.dataset.selected || '';
+        keepText = sel.dataset.selectedText || '';
+    } else if (mode === 'keep') {
+        keepVal  = sel.value;
+        keepText = sel.selectedOptions[0] ? sel.selectedOptions[0].text : '';
+    }
+
+    const token = sel._token = Symbol();
+
+    const render = function (opts) {
+        if ($(sel).data('select2')) $(sel).select2('destroy');
+        sel.innerHTML = '<option></option>';
+        opts.forEach(o => sel.add(new Option(o.text, o.value)));
+
+        if (keepVal) {
+            if (![...sel.options].some(o => o.value === keepVal)) {
+                sel.add(new Option(keepText || keepVal, keepVal));
+            }
+            sel.value = keepVal;
+        } else if (mode === 'reset' && opts.length === 1) {
+            sel.value = opts[0].value;
+        }
+
+        $(sel).select2({
+            width: '100%', tags: true, allowClear: true, placeholder: 'Gramase',
+            createTag: p => {
+                const t = $.trim(p.term).replace(',', '.');
+                return /^\d+(\.\d+)?$/.test(t) ? { id: t, text: t } : null;
+            },
+        });
+    };
+
+    if (!productSel.value) { render([]); return; }
+
+    fetch(gramaseUrl + '?' + new URLSearchParams({ product_uuid: productSel.value, date: date }))
+        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(opts => { if (sel._token === token) render(opts); })
+        .catch(err => { console.error(err); if (sel._token === token) render([]); });
+}
+
+document.querySelectorAll('.gramase-select').forEach(sel => loadGramase(sel, 'initial'));
+
+$('.select2-product').on('change', function () {
+    loadGramase(this.closest('tr').querySelector('.gramase-select'), 'reset');
+});
+$('input[name="date"]').on('change', function () {
+    document.querySelectorAll('.gramase-select').forEach(sel => loadGramase(sel, 'keep'));
+});
 
     async function handleFileChange(input) {
         const files = Array.from(input.files);

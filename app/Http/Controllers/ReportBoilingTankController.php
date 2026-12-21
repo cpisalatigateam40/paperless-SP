@@ -6,7 +6,10 @@ namespace App\Http\Controllers;
 use App\Models\ReportBoilingTank;
 use App\Models\DetailBoilingTank;
 use App\Models\BoilingTankCheck;
+use App\Models\DetailPackagingVerif;
 use App\Models\Area;
+use App\Models\Product;
+use App\Models\DetailProcessProd;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -18,6 +21,7 @@ use Illuminate\Support\Facades\Storage;
 use App\Traits\HasSortableReport;
 use App\Exports\BoilingTankExport;
 use Maatwebsite\Excel\Facades\Excel;
+use Illuminate\Validation\ValidationException;
 use Carbon\Carbon;
 use App\Http\Controllers\Traits\HasAuditController;
 
@@ -267,9 +271,12 @@ class ReportBoilingTankController extends Controller
             ]);
 
             foreach ($request->details ?? [] as $detailInput) {
+                $src = $this->resolveProdCode($detailInput['kode_produksi'] ?? null, $request->product_uuid);
                 $detail = DetailBoilingTank::create([
                     'report_uuid' => $report->uuid,
-                    'kode_produksi' => $detailInput['kode_produksi'] ?? null,
+                    'kode_produksi' => $src['prod_code'],
+                    'source_type'   => $src['source_type'],
+                    'source_uuid'   => $src['source_uuid'],
                     'start' => $detailInput['start'] ?? null,
                     'end' => $detailInput['end'] ?? null,
                     'suhu_adonan' => $detailInput['suhu_adonan'] ?? null,
@@ -302,6 +309,59 @@ class ReportBoilingTankController extends Controller
             ->with('success', 'Laporan Boiling Tank berhasil disimpan');
     }
 
+    private const PROD_CODE_LOOKBACK_DAYS = 1; // hari ini + kemarin
+
+    public function getProdCodeOptions(Request $request)
+    {
+        $productName = Product::where('uuid', $request->product_uuid)->value('product_name');
+        if (!$productName) {
+            return response()->json([]);
+        }
+
+        $to   = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
+        $from = $to->copy()->subDays(self::PROD_CODE_LOOKBACK_DAYS);
+
+        $rows = DetailProcessProd::with('report:uuid,date')
+            ->whereHas('product', fn ($q) => $q->where('product_name', $productName))
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->whereHas('report', fn ($q) => $q->where('is_audit', false)
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get();
+
+        return response()->json(
+            $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
+                ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
+                ->map(fn ($d) => ['value' => 'process_prod:' . $d->uuid, 'text' => $d->production_code])
+                ->values()
+        );
+    }
+
+    private function resolveProdCode(?string $raw, ?string $productUuid): array
+    {
+        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $raw    = trim((string) $raw);
+        $prefix = 'process_prod:';
+
+        if ($raw === '') return $none;
+
+        if (str_starts_with($raw, $prefix)) {
+            $src = DetailProcessProd::with('product')
+                ->where('uuid', substr($raw, strlen($prefix)))
+                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                ->first();
+
+            // produk di baris QM 06 harus sama dengan produk di QM 03
+            $name = fn ($v) => mb_strtolower(trim((string) $v));
+            $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
+
+            return ($src && $name($src->product?->product_name) === $name($rowProduct))
+                ? ['prod_code' => $src->production_code, 'source_type' => 'process_prod', 'source_uuid' => $src->uuid]
+                : $none;
+        }
+
+        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null]; // ketik manual
+    }
+
     public function edit(ReportBoilingTank $report_boiling_tank)
     {
         $report_boiling_tank->load('details.checks');
@@ -327,7 +387,32 @@ class ReportBoilingTankController extends Controller
             'details.*.checks.*.suhu_after_cooling' => ['nullable', 'numeric'],
         ]);
 
-        DB::transaction(function () use ($request, $report_boiling_tank) {
+        $submittedDetailUuids = collect($request->details ?? [])
+            ->pluck('uuid')
+            ->filter()
+            ->all();
+
+        if (!$report_boiling_tank->is_audit) {
+            $oldDetailUuids = $report_boiling_tank->details()->pluck('uuid')->all();
+
+            // Detail yang dihapus dari form tidak boleh sudah dipakai QM 14
+            $this->abortIfUsedInPackaging(
+                array_values(array_diff($oldDetailUuids, $submittedDetailUuids)),
+                'boiling_tank'
+            );
+
+            // Produk tidak boleh diubah kalau detail sudah dipakai QM 14
+            $oldName = $report_boiling_tank->product?->product_name;
+            $newName = Product::where('uuid', $request->product_uuid)->value('product_name');
+
+            if ($oldName !== $newName
+                && DetailPackagingVerif::usingSource('boiling_tank', $oldDetailUuids)->exists()) {
+                return back()->withInput()->with('error',
+                    'Produk tidak bisa diubah karena sudah dipakai di Verifikasi Proses Pengemasan (QM 14).');
+            }
+        }
+
+        DB::transaction(function () use ($request, $report_boiling_tank, $submittedDetailUuids) {
             $report_boiling_tank->update([
                 'date' => $request->date,
                 'product_uuid' => $request->product_uuid,
@@ -339,22 +424,20 @@ class ReportBoilingTankController extends Controller
                 'link_kurva' => $request->link_kurva,
             ]);
 
-            $submittedDetailUuids = collect($request->details ?? [])
-                ->pluck('uuid')
-                ->filter()
-                ->all();
-
             // Hapus Kode Produksi yang sudah tidak ada di request (checks-nya ikut
             // terhapus otomatis lewat cascadeOnDelete di FK detail_uuid)
             $report_boiling_tank->details()
                 ->when(!empty($submittedDetailUuids), fn ($q) => $q->whereNotIn('uuid', $submittedDetailUuids))
-                ->when(empty($submittedDetailUuids), fn ($q) => $q) // request kosong -> hapus semua detail
-                ->delete();
+                ->delete(); // request kosong -> hapus semua detail
 
             foreach ($request->details ?? [] as $detailInput) {
+                $src = $this->resolveProdCode($detailInput['kode_produksi'] ?? null, $request->product_uuid);
+
                 $detailData = [
                     'report_uuid' => $report_boiling_tank->uuid,
-                    'kode_produksi' => $detailInput['kode_produksi'] ?? null,
+                    'kode_produksi' => $src['prod_code'],
+                    'source_type' => $src['source_type'],
+                    'source_uuid' => $src['source_uuid'],
                     'start' => $detailInput['start'] ?? null,
                     'end' => $detailInput['end'] ?? null,
                     'suhu_adonan' => $detailInput['suhu_adonan'] ?? null,
@@ -368,8 +451,16 @@ class ReportBoilingTankController extends Controller
                 ];
 
                 if (!empty($detailInput['uuid'])) {
-                    $detail = DetailBoilingTank::where('uuid', $detailInput['uuid'])->firstOrFail();
+                    $detail = DetailBoilingTank::where('uuid', $detailInput['uuid'])
+                        ->where('report_uuid', $report_boiling_tank->uuid)
+                        ->firstOrFail();
                     $detail->update($detailData);
+
+                    // Kode berubah -> ikut koreksi baris QM 14 yang ter-link
+                    if ($detail->wasChanged('kode_produksi')) {
+                        DetailPackagingVerif::usingSource('boiling_tank', [$detail->uuid])
+                            ->update(['production_code' => $detail->kode_produksi]);
+                    }
                 } else {
                     $detail = DetailBoilingTank::create($detailData);
                 }
@@ -382,7 +473,6 @@ class ReportBoilingTankController extends Controller
                 // Hapus Pemeriksaan yang sudah tidak ada di request untuk detail ini
                 $detail->checks()
                     ->when(!empty($submittedCheckUuids), fn ($q) => $q->whereNotIn('uuid', $submittedCheckUuids))
-                    ->when(empty($submittedCheckUuids), fn ($q) => $q)
                     ->delete();
 
                 $checkCounter = 0;
@@ -391,7 +481,9 @@ class ReportBoilingTankController extends Controller
                     $checkIndex = $checkInput['check_index'] ?? $checkCounter;
 
                     if (!empty($checkInput['uuid'])) {
-                        $check = BoilingTankCheck::where('uuid', $checkInput['uuid'])->firstOrFail();
+                        $check = BoilingTankCheck::where('uuid', $checkInput['uuid'])
+                            ->where('detail_uuid', $detail->uuid)
+                            ->firstOrFail();
                         $check->update([
                             'check_index' => $checkIndex,
                             'berat_mentah' => $checkInput['berat_mentah'] ?? $check->berat_mentah,
@@ -412,24 +504,31 @@ class ReportBoilingTankController extends Controller
                 }
             }
 
-            if ($request->action === 'finish') {
-                $report_boiling_tank->update(['status' => 'selesai']);
-            } else {
-                $report_boiling_tank->update(['status' => 'draft']);
-            }
+            $report_boiling_tank->update([
+                'status' => $request->action === 'finish' ? 'selesai' : 'draft',
+            ]);
         });
 
-        
-
         return redirect()
-        ->route($report_boiling_tank->is_audit ? 'report_boiling_tanks.audit' : 'report_boiling_tanks.index')
-        ->with('success', $report_boiling_tank ->is_audit
-            ? 'Data audit berhasil diperbarui.'
-            : 'Data berhasil diperbarui.');
+            ->route($report_boiling_tank->is_audit ? 'report_boiling_tanks.audit' : 'report_boiling_tanks.index')
+            ->with('success', $report_boiling_tank->is_audit
+                ? 'Data audit berhasil diperbarui.'
+                : 'Data berhasil diperbarui.');
     }
 
     public function destroy(ReportBoilingTank $report_boiling_tank)
     {
+        try {
+            if (!$report_boiling_tank->is_audit) {
+                $this->abortIfUsedInPackaging(
+                    $report_boiling_tank->details()->pluck('uuid')->all(),
+                    'boiling_tank'
+                );
+            }
+        } catch (ValidationException $e) {
+            return back()->with('error', $e->validator->errors()->first('details'));
+        }
+
         $report_boiling_tank->delete();
 
         return redirect()->route('report_boiling_tanks.index')

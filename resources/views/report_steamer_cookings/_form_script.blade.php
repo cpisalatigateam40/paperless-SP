@@ -16,7 +16,11 @@ function detailRowTemplate(bIdx, dIdx) {
     return `
     <tr class="detail-row" data-detail-index="${dIdx}">
         <input type="hidden" name="batches[${bIdx}][details][${dIdx}][uuid]" value="">
-        <td><input type="text" name="batches[${bIdx}][details][${dIdx}][production_code]" class="form-control form-control-sm" placeholder="mis: QF27801AA0 "></td>
+        <td>
+            <select name="batches[${bIdx}][details][${dIdx}][production_code]" class="form-control form-control-sm detail-kode-produksi">
+                <option value=""></option>
+            </select>
+        </td>
         <td><input type="time" name="batches[${bIdx}][details][${dIdx}][start_process]" class="form-control form-control-sm"></td>
         <td><input type="time" name="batches[${bIdx}][details][${dIdx}][end_process]" class="form-control form-control-sm"></td>
         <td><input type="number" name="batches[${bIdx}][details][${dIdx}][setup_time]" class="form-control form-control-sm setup-time-input" value="${currentStandard?.setup_time_min ?? ''}" placeholder="mis: 12"></td>
@@ -63,7 +67,7 @@ function batchBlockTemplate(bIdx) {
             <table class="table table-bordered table-sm align-middle detail-table">
                 <thead>
                     <tr>
-                        <th style="min-width:120px">Kode Produksi</th>
+                        <th style="min-width:170px">Kode Produksi</th>
                         <th>Start</th>
                         <th>End</th>
                         <th>Setup (mnt)</th>
@@ -182,5 +186,72 @@ document.addEventListener("DOMContentLoaded", function() {
 
     // trigger sekali di awal, berguna untuk mode edit (produk sudah terpilih)
     $('#product_uuid').trigger('change');
+});
+</script>
+
+<script>
+const codeUrl = @json(route('report_steamer_cookings.prod_code_options'));
+let codeRows = [];
+
+function fillSelect($sel, linked) {
+    $sel.find('option:not(:selected)').filter((i, o) => o.value !== '').remove();
+
+    const cur  = String($sel.val() || '');
+    const text = $sel.find(':selected').text();
+
+    codeRows.forEach(r => {
+        const value = linked ? r.value : r.text;
+        if (value === cur || r.text === text) return;
+        $sel.append(new Option(r.text, value, false, false));
+    });
+}
+
+function refreshCodes() {
+    fillSelect($('#headerCode'), false);
+    $('.detail-kode-produksi').each(function () { fillSelect($(this), true); });
+}
+
+function loadCodes() {
+    const productUuid = $('#product_uuid').val();
+    if (!productUuid) { codeRows = []; refreshCodes(); return; }
+
+    $.get(codeUrl, { product_uuid: productUuid, date: $('input[name="date"]').val() }, function (rows) {
+        if ($('#product_uuid').val() !== productUuid) return;
+        codeRows = rows;
+        refreshCodes();
+    });
+}
+
+function initCodeSelects() {
+    $('#headerCode, .detail-kode-produksi').each(function () {
+        if ($(this).data('select2')) return;
+        $(this).select2({ tags: true, allowClear: true, width: '100%', placeholder: 'Pilih / ketik kode' });
+        fillSelect($(this), this.classList.contains('detail-kode-produksi'));
+    });
+}
+
+$(function () {
+    let lastProduct = $('#product_uuid').val();
+
+    initCodeSelects();
+    loadCodes();
+
+    new MutationObserver(initCodeSelects)
+        .observe(document.getElementById('batchWrapper'), { childList: true, subtree: true });
+
+    // kosongkan kode hanya kalau produk benar-benar berganti
+    // (trigger('change') di awal halaman edit tidak boleh menghapus kode)
+    $('#product_uuid').on('change', function () {
+        const now = $(this).val();
+
+        if (now !== lastProduct) {
+            $('#headerCode, .detail-kode-produksi').val('').trigger('change.select2');
+            lastProduct = now;
+        }
+
+        loadCodes();
+    });
+
+    $('input[name="date"]').on('change', loadCodes);
 });
 </script>

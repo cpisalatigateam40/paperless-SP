@@ -15,9 +15,17 @@
     <div class="row g-2 mb-2">
         <div class="col-md-4 mb-3">
             <label class="form-label  mb-1">Kode Produksi</label>
-            <input type="text" name="details[{{ $dKey }}][kode_produksi]" class="form-control form-control"
-                   placeholder="mis: QF27801AA0"
-                   value="{{ $detail->kode_produksi ?? '' }}">
+            @php
+                $kode = $detail?->kode_produksi;
+                $linked = $detail?->source_type === 'process_prod' && $detail->source && !$detail->source->report?->is_audit;
+                $codeValue = $linked ? 'process_prod:' . $detail->source_uuid : $kode;
+            @endphp
+            <select name="details[{{ $dKey }}][kode_produksi]" class="form-control detail-kode-produksi">
+                <option value=""></option>
+                @if ($kode)
+                    <option value="{{ $codeValue }}" selected>{{ $kode }}</option>
+                @endif
+            </select>
         </div>
         <div class="col-md-4 mb-3">
             <label class="form-label  mb-1">Start</label>

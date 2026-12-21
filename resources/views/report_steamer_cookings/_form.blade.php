@@ -102,8 +102,13 @@
 <div class="row">
     <div class="col-md-6 mb-3">
         <label>Kode Produk</label>
-        <input type="text" name="product_code_range" class="form-control" placeholder="ex: QF27801AA0 - QF27807AA0"
-            value="{{ old('product_code_range', $isEdit ? $report->product_code_range : '') }}">
+        @php $headerCode = old('product_code_range', $isEdit ? $report->product_code_range : ''); @endphp
+        <select name="product_code_range" id="headerCode" class="form-control">
+            <option value=""></option>
+            @if ($headerCode)
+                <option value="{{ $headerCode }}" selected>{{ $headerCode }}</option>
+            @endif
+        </select>
     </div>
 </div>
 
@@ -241,7 +246,7 @@
                 <table class="table table-bordered table-sm align-middle detail-table">
                     <thead>
                         <tr>
-                            <th style="min-width:120px">Kode Produksi</th>
+                            <th style="min-width:170px">Kode Produksi</th>
                             <th>Start</th>
                             <th>End</th>
                             <th>Setup (mnt)</th>
@@ -258,7 +263,11 @@
                     <tbody class="detail-wrapper" data-batch-index="0" data-detail-counter="1">
                         <tr class="detail-row" data-detail-index="0">
                             <input type="hidden" name="batches[0][details][0][uuid]" value="">
-                            <td><input type="text" name="batches[0][details][0][production_code]" class="form-control form-control-sm" placeholder="mis: QF27801AA0"></td>
+                            <td>
+                                <select name="batches[0][details][0][production_code]" class="form-control form-control-sm detail-kode-produksi">
+                                    <option value=""></option>
+                                </select>
+                            </td>
                             <td><input type="time" name="batches[0][details][0][start_process]" class="form-control form-control-sm"></td>
                             <td><input type="time" name="batches[0][details][0][end_process]" class="form-control form-control-sm"></td>
                             <td><input type="number" name="batches[0][details][0][setup_time]" class="form-control form-control-sm setup-time-input" placeholder="mis: 12"></td>

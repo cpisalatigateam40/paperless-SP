@@ -91,4 +91,9 @@ class DetailProcessProd extends Model implements Auditable
         return $this->belongsTo(Product::class, 'rework_product_uuid', 'uuid');
     }
 
+    public function usedInStuffing()
+    {
+        return $this->morphMany(DetailWeightStuffer::class, 'source', 'source_type', 'source_uuid', 'uuid');
+    }
+
 }

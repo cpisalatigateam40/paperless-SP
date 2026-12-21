@@ -59,8 +59,9 @@
                                 </select>
                             </td>
                             <td>
-                                <input type="number" step="0.01" name="details[0][gramase]" class="form-control"
-                                    placeholder="Masukkan gramase" required>
+                                <select name="details[0][gramase]" class="form-control gramase-select">
+                                    <option></option>
+                                </select>
                             </td>
                             <td>
                                 <input type="text" name="details[0][production_code]" class="form-control"
@@ -651,45 +652,96 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     // ===== Isi Per-Pack dinamis (JSON) =====
-const packContainer = document.getElementById('content-per-pack-container');
-const btnAddPack    = document.getElementById('btn-add-pack');
+    const packContainer = document.getElementById('content-per-pack-container');
+    const btnAddPack    = document.getElementById('btn-add-pack');
 
-function getPackCount() {
-    return packContainer.querySelectorAll('.pack-item').length;
-}
+    function getPackCount() {
+        return packContainer.querySelectorAll('.pack-item').length;
+    }
 
-function updateLabels() {
-    packContainer.querySelectorAll('.pack-item').forEach(function(item, idx) {
-        item.querySelector('label').textContent = 'Aktual ' + (idx + 1);
+    function updateLabels() {
+        packContainer.querySelectorAll('.pack-item').forEach(function(item, idx) {
+            item.querySelector('label').textContent = 'Aktual ' + (idx + 1);
+        });
+    }
+
+    btnAddPack.addEventListener('click', function () {
+        const index = getPackCount() + 1;
+
+        const col = document.createElement('div');
+        col.className = 'col-md-2 mb-2 pack-item';
+        col.innerHTML = `
+            <label class="small">Aktual ${index}</label>
+            <div class="input-group">
+                <input type="number"
+                    name="details[0][checklist][content_per_pack_json][]"
+                    class="form-control" placeholder="0">
+                <button type="button" class="btn btn-outline-danger btn-remove-pack" title="Hapus">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+        `;
+        packContainer.appendChild(col);
     });
-}
 
-btnAddPack.addEventListener('click', function () {
-    const index = getPackCount() + 1;
+    packContainer.addEventListener('click', function (e) {
+        const removeBtn = e.target.closest('.btn-remove-pack');
+        if (!removeBtn) return;
 
-    const col = document.createElement('div');
-    col.className = 'col-md-2 mb-2 pack-item';
-    col.innerHTML = `
-        <label class="small">Aktual ${index}</label>
-        <div class="input-group">
-            <input type="number"
-                name="details[0][checklist][content_per_pack_json][]"
-                class="form-control" placeholder="0">
-            <button type="button" class="btn btn-outline-danger btn-remove-pack" title="Hapus">
-                <i class="fas fa-times"></i>
-            </button>
-        </div>
-    `;
-    packContainer.appendChild(col);
-});
+        removeBtn.closest('.pack-item').remove();
+        updateLabels();
+    });
 
-packContainer.addEventListener('click', function (e) {
-    const removeBtn = e.target.closest('.btn-remove-pack');
-    if (!removeBtn) return;
+    const gramaseUrl = @json(route('report_packaging_verifs.getGramaseOptions'));
 
-    removeBtn.closest('.pack-item').remove();
-    updateLabels();
-});
+function loadGramase(sel, mode) {
+    const row        = sel.closest('tr');
+    const productSel = row.querySelector('.select2-product');
+    const date       = document.querySelector('input[name="date"]').value;
+
+    const keepVal  = mode === 'keep' ? sel.value : '';
+    const keepText = mode === 'keep' && sel.selectedOptions[0] ? sel.selectedOptions[0].text : '';
+    const token    = sel._token = Symbol();
+
+    const render = function (opts) {
+        if ($(sel).data('select2')) $(sel).select2('destroy');
+        sel.innerHTML = '<option></option>';
+        opts.forEach(o => sel.add(new Option(o.text, o.value)));
+
+        if (keepVal) {
+            if (![...sel.options].some(o => o.value === keepVal)) {
+                sel.add(new Option(keepText || keepVal, keepVal));
+            }
+            sel.value = keepVal;
+        } else if (opts.length === 1) {
+            sel.value = opts[0].value;
+        }
+
+        $(sel).select2({
+            width: '100%', tags: true, allowClear: true, placeholder: 'Gramase',
+            createTag: p => {
+                const t = $.trim(p.term).replace(',', '.');
+                return /^\d+(\.\d+)?$/.test(t) ? { id: t, text: t } : null;
+            },
+        });
+    };
+
+    if (!productSel.value) { render([]); return; }
+
+    fetch(gramaseUrl + '?' + new URLSearchParams({ product_uuid: productSel.value, date: date }))
+            .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+            .then(opts => { if (sel._token === token) render(opts); })
+            .catch(err => { console.error(err); if (sel._token === token) render([]); });
+    }
+
+    document.querySelectorAll('.gramase-select').forEach(sel => loadGramase(sel, 'reset'));
+
+    $('.select2-product').on('change', function () {
+        loadGramase(this.closest('tr').querySelector('.gramase-select'), 'reset');
+    });
+    $('input[name="date"]').on('change', function () {
+        document.querySelectorAll('.gramase-select').forEach(sel => loadGramase(sel, 'keep'));
+    });
 
 });
 </script>

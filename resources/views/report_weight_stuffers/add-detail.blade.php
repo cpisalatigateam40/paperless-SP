@@ -58,7 +58,9 @@
                     </div>
                     <div class="col-md-6 mb-3">
                         <label>Kode Produksi</label>
-                        <input type="text" name="details[0][production_code]" class="form-control" required>
+                        <select name="details[0][production_code]" class="form-control prod-code-select">
+                            <option></option>
+                        </select>
                     </div>
                     <div class="col-md-6">
                         <label>Nama Mesin</label>
@@ -273,6 +275,48 @@
 @section('script')
 <script>
 'use strict';
+
+const prodCodeUrl = @json(route('report_weight_stuffers.getProdCodeOptions'));
+const reportDate  = @json(\Carbon\Carbon::parse($report->date)->toDateString());
+
+function loadProdCodes() {
+    const productSel = document.querySelector('.select2-product');
+    const codeSel    = document.querySelector('.prod-code-select');
+
+    // abaikan respons lama bila produk diganti cepat-cepatan
+    const token = codeSel._token = Symbol();
+
+    const render = function (opts) {
+        if ($(codeSel).data('select2')) $(codeSel).select2('destroy');
+        codeSel.innerHTML = '<option></option>';
+        opts.forEach(function (o) { codeSel.add(new Option(o.text, o.value)); });
+
+        if (opts.length === 1) codeSel.value = opts[0].value;   // hanya satu kode: pilih otomatis
+
+        $(codeSel).select2({
+            width: '100%',
+            tags: true,
+            placeholder: 'Kode Produksi',
+            allowClear: true
+        });
+    };
+
+    if (!productSel.value) { render([]); return; }
+
+    fetch(prodCodeUrl + '?' + new URLSearchParams({ product_uuid: productSel.value, date: reportDate }))
+        .then(function (r) {
+            if (!r.ok) throw new Error('prod-code-options HTTP ' + r.status);
+            return r.json();
+        })
+        .then(function (opts) { if (codeSel._token === token) render(opts); })
+        .catch(function (err) { console.error(err); if (codeSel._token === token) render([]); });
+}
+
+// produk diganti -> muat ulang kode produksi
+$('.select2-product').on('change', loadProdCodes);
+
+// render awal (mengaktifkan Select2 mode tags walau produk belum dipilih)
+loadProdCodes();
 
 // ---------------------------------------------------------------
 // Tambah input aktual dinamis

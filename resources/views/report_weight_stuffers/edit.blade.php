@@ -18,6 +18,12 @@
         ['label' => 'Edit Data', 'url' => null],
     ]" />
 
+    @if ($errors->any())
+    <div class="alert alert-danger">
+        <ul class="mb-0">@foreach ($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul>
+    </div>
+    @endif
+
     <form action="{{ route('report_weight_stuffers.update', $report->uuid) }}" method="POST" id="mainForm" enctype="multipart/form-data">
         @csrf
         @method('PUT')
@@ -54,6 +60,7 @@
         <div class="card shadow mb-4" style="margin-top: 48px;">
             <div class="card-header fw-bold" style="background-color: {{ $headerColors[$idx % count($headerColors)] }};">Detail Produk #{{ $idx + 1 }}</div>
             <div class="card-body">
+                <input type="hidden" name="details[{{ $idx }}][uuid]" value="{{ $d->uuid }}">
                 <div class="row g-3 mb-3">
                     <div class="col-md-6 mb-3">
                         <label>Nama Produk</label>
@@ -74,8 +81,16 @@
                     </div>
                     <div class="col-md-6 mb-3">
                         <label>Kode Produksi</label>
-                        <input type="text" name="details[{{ $idx }}][production_code]" class="form-control"
-                            value="{{ $d->production_code }}" required>
+                        @php
+                            $savedCode = ($d->source_type && $d->source_uuid)
+                                ? $d->source_type . ':' . $d->source_uuid
+                                : $d->production_code;
+                        @endphp
+                        <select name="details[{{ $idx }}][production_code]" class="form-control prod-code-select"
+                                data-selected="{{ $savedCode }}"
+                                data-selected-text="{{ $d->production_code }}">
+                            <option></option>
+                        </select>
                     </div>
                     <div class="col-md-6">
                         <label>Nama Mesin</label>
@@ -375,6 +390,68 @@
 @section('script')
 <script>
 'use strict';
+
+const prodCodeUrl = @json(route('report_weight_stuffers.getProdCodeOptions'));
+
+// mode: 'initial' (pakai nilai tersimpan) | 'keep' (pertahankan pilihan sekarang) | 'reset' (produk diganti)
+function loadProdCodes(codeSel, mode) {
+    const card       = codeSel.closest('.card');
+    const productSel = card.querySelector('.select2-product');
+    const date       = document.querySelector('input[name="date"]').value;
+
+    let keepVal = '', keepText = '';
+    if (mode === 'initial') {
+        keepVal  = codeSel.dataset.selected || '';
+        keepText = codeSel.dataset.selectedText || '';
+    } else if (mode === 'keep') {
+        keepVal  = codeSel.value;
+        keepText = codeSel.selectedOptions[0] ? codeSel.selectedOptions[0].text : '';
+    }
+
+    // abaikan respons lama bila produk diganti cepat-cepatan
+    const token = codeSel._token = Symbol();
+
+    const render = function (opts) {
+        if ($(codeSel).data('select2')) $(codeSel).select2('destroy');
+        codeSel.innerHTML = '<option></option>';
+        opts.forEach(function (o) { codeSel.add(new Option(o.text, o.value)); });
+
+        if (keepVal) {
+            // pilihan tersimpan dipertahankan walau tidak ada di hasil lookup
+            if (![...codeSel.options].some(function (o) { return o.value === keepVal; })) {
+                codeSel.add(new Option(keepText || keepVal, keepVal));
+            }
+            codeSel.value = keepVal;
+        } else if (mode === 'reset' && opts.length === 1) {
+            codeSel.value = opts[0].value;   // produk baru dengan satu kode: pilih otomatis
+        }
+
+        $(codeSel).select2({ width: '100%', tags: true, placeholder: 'Kode Produksi', allowClear: true });
+    };
+
+    if (!productSel.value) { render([]); return; }
+
+    fetch(prodCodeUrl + '?' + new URLSearchParams({ product_uuid: productSel.value, date: date }))
+        .then(function (r) {
+            if (!r.ok) throw new Error('prod-code-options HTTP ' + r.status);
+            return r.json();
+        })
+        .then(function (opts) { if (codeSel._token === token) render(opts); })
+        .catch(function (err) { console.error(err); if (codeSel._token === token) render([]); });
+}
+
+// render awal tiap baris
+document.querySelectorAll('.prod-code-select').forEach(function (sel) { loadProdCodes(sel, 'initial'); });
+
+// produk di sebuah baris diganti -> kosongkan dan muat ulang kode baris itu saja
+$('.select2-product').on('change', function () {
+    loadProdCodes(this.closest('.card').querySelector('.prod-code-select'), 'reset');
+});
+
+// tanggal laporan diganti -> muat ulang semua baris, pilihan dipertahankan
+$('input[name="date"]').on('change', function () {
+    document.querySelectorAll('.prod-code-select').forEach(function (sel) { loadProdCodes(sel, 'keep'); });
+});
 
 // ---------------------------------------------------------------
 // Tambah input dinamis per detail

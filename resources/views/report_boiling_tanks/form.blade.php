@@ -39,9 +39,13 @@
             </div>
             <div class="col-md-6 mb-3">
                 <label class="form-label">Kode Produk</label>
-                <input type="text" name="product_code" class="form-control"
-                       placeholder="mis: QF27801AA0 - QF27807AA0"
-                       value="{{ old('product_code', $report->product_code ?? '') }}">
+                @php $headerCode = old('product_code', $report->product_code ?? ''); @endphp
+                <select name="product_code" id="headerCode" class="form-control">
+                    <option value=""></option>
+                    @if ($headerCode)
+                        <option value="{{ $headerCode }}" selected>{{ $headerCode }}</option>
+                    @endif
+                </select>
             </div>
             <div class="col-md-6 mb-3">
                 <label class="form-label">Gramasi (gr)</label>
@@ -112,5 +116,62 @@
 
 @push('scripts')
 <script src="{{ asset('js/report-boiling-tank-form.js') }}"></script>
+
+<script>
+const codeUrl = @json(route('report_boiling_tanks.prod_code_options'));
+let codeRows = [];
+
+function fillSelect($sel, linked) {
+    $sel.find('option:not(:selected)').filter((i, o) => o.value !== '').remove();
+
+    const cur  = String($sel.val() || '');
+    const text = $sel.find(':selected').text();
+
+    codeRows.forEach(r => {
+        const value = linked ? r.value : r.text;
+        if (value === cur || r.text === text) return;
+        $sel.append(new Option(r.text, value, false, false));
+    });
+}
+
+function refreshCodes() {
+    fillSelect($('#headerCode'), false);
+    $('.detail-kode-produksi').each(function () { fillSelect($(this), true); });
+}
+
+function loadCodes() {
+    const productUuid = $('#productSelect').val();
+    if (!productUuid) { codeRows = []; refreshCodes(); return; }
+
+    $.get(codeUrl, { product_uuid: productUuid, date: $('input[name="date"]').val() }, function (rows) {
+        if ($('#productSelect').val() !== productUuid) return;
+        codeRows = rows;
+        refreshCodes();
+    });
+}
+
+function initCodeSelects() {
+    $('#headerCode, .detail-kode-produksi').each(function () {
+        if ($(this).data('select2')) return;
+        $(this).select2({ tags: true, allowClear: true, width: '100%', placeholder: 'Pilih / ketik kode' });
+        fillSelect($(this), this.classList.contains('detail-kode-produksi'));
+    });
+}
+
+$(function () {
+    initCodeSelects();
+    loadCodes();
+
+    new MutationObserver(initCodeSelects)
+        .observe(document.getElementById('detailListContainer'), { childList: true });
+});
+
+$('#productSelect').on('change', function () {
+    $('#headerCode, .detail-kode-produksi').val('').trigger('change.select2');
+    loadCodes();
+});
+
+$('input[name="date"]').on('change', loadCodes);
+</script>
 @endpush
 @endsection

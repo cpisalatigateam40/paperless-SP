@@ -18,7 +18,8 @@ class TofuProductInfo extends Model implements Auditable
         'report_uuid',
         'production_code',
         'expired_date',
-        'sample_amount'
+        'sample_amount',
+        'source_type', 'source_uuid',
     ];
 
     protected $auditEvents = [
@@ -30,7 +31,7 @@ class TofuProductInfo extends Model implements Auditable
         parent::boot();
 
         static::creating(function ($model) {
-            $model->uuid = (string) \Illuminate\Support\Str::uuid();
+            if (empty($model->uuid)) $model->uuid = (string) \Illuminate\Support\Str::uuid();
         });
     }
 
@@ -47,5 +48,17 @@ class TofuProductInfo extends Model implements Auditable
     public function defectVerifs()
     {
         return $this->hasMany(TofuDefectVerif::class, 'product_info_uuid', 'uuid');
+    }
+
+    public function source()
+    {
+        return $this->morphTo('source', 'source_type', 'source_uuid', 'uuid');
+    }
+
+    public function scopeUsingSource($query, string $type, array $uuids)
+    {
+        return $query->where('source_type', $type)
+            ->whereIn('source_uuid', $uuids)
+            ->whereHas('report', fn ($r) => $r->where('is_audit', false));
     }
 }

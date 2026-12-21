@@ -23,11 +23,15 @@ use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
 use App\Http\Controllers\Traits\HasExcelImport;
 use Illuminate\Validation\Rule;
+use App\Http\Controllers\Concerns\GuardsLinkedSources;
+use Illuminate\Validation\ValidationException;
+use App\Models\ItemDetailProd;
 
 
 class ReportEmulsionMakingController extends Controller
 {
     use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController, HasExcelImport;
+    use GuardsLinkedSources; 
 
     protected function auditModel(): string
     {
@@ -324,7 +328,16 @@ class ReportEmulsionMakingController extends Controller
     public function destroy($uuid)
     {
         $report = ReportEmulsionMaking::where('uuid', $uuid)->firstOrFail();
+
+        try {
+            $headerUuids = HeaderEmulsionMaking::where('report_uuid', $report->uuid)->pluck('uuid')->all();
+            $this->abortIfUsedInProduction('emulsion', $headerUuids);
+        } catch (ValidationException $e) {
+            return back()->with('error', $e->validator->errors()->first('details'));
+        }
+
         $report->delete();
+
         return redirect()->route('report_emulsion_makings.index')->with('success', 'Data berhasil dihapus');
     }
 
@@ -506,11 +519,88 @@ class ReportEmulsionMakingController extends Controller
         ));
     }
 
+    // public function update(Request $request, $uuid)
+    // {
+    //     // Ambil report utama
+    //     $report = ReportEmulsionMaking::where('uuid', $uuid)->firstOrFail();
+    //     $header = HeaderEmulsionMaking::where('report_uuid', $report->uuid)->first();
+
+    //     // Update report utama
+    //     $report->update([
+    //         'date' => $request->date,
+    //         'shift' => $request->shift,
+    //     ]);
+
+    //     // Update header
+    //     $header->update([
+    //         'emulsion_type' => $request->emulsion_type,
+    //         'production_code' => $request->production_code,
+    //     ]);
+
+    //     // 🔹 Hapus detail lama, lalu simpan ulang (lebih sederhana & aman)
+    //     DetailEmulsionMaking::where('header_uuid', $header->uuid)->delete();
+    //     if ($request->has('details')) {
+    //         foreach ($request->details as $detail) {
+    //         $detailModel = new DetailEmulsionMaking();
+    //         $detailModel->uuid = Str::uuid();
+    //         $detailModel->header_uuid = $header->uuid;
+    //         $detailModel->weight = $detail['weight'];
+    //         $detailModel->temperature = $detail['temperature'];
+    //         $detailModel->conformity = $detail['conformity'];
+    //         $detailModel->aging_index = $detail['aging_index'] ?? 0;
+
+    //         if (($detail['material_type'] ?? 'raw') === 'raw') {
+    //             // FK ke raw_material_uuid
+    //             $exists = \App\Models\RawMaterial::where('uuid', $detail['material_uuid'])->exists();
+    //             if ($exists) {
+    //                 $detailModel->raw_material_uuid = $detail['material_uuid'];
+    //             }
+    //         } else {
+    //             // Premix di kolom baru
+    //             $detailModel->material_uuid = $detail['material_uuid'];
+    //             $detailModel->material_type = 'premix';
+    //         }
+
+    //         $detailModel->save();
+    //     }
+    //     }
+
+    //     // 🔹 Hapus aging lama, lalu simpan ulang
+    //     AgingEmulsionMaking::where('header_uuid', $header->uuid)->delete();
+    //     if ($request->has('agings')) {
+    //         foreach ($request->agings as $aging) {
+    //             AgingEmulsionMaking::create([
+    //                 'uuid' => Str::uuid(),
+    //                 'header_uuid' => $header->uuid,
+    //                 'start_aging' => $aging['start_aging'],
+    //                 'finish_aging' => $aging['finish_aging'],
+    //                 'emulsion_result' => $aging['emulsion_result'],
+    //                 'sensory_color' => $aging['sensory_color'],
+    //                 'sensory_texture' => $aging['sensory_texture'],
+    //                 'temp_after' => $aging['temp_after'],
+    //             ]);
+    //         }
+    //     }
+
+    //     return redirect()
+    //     ->route($report->is_audit ? 'report_emulsion_makings.audit' : 'report_emulsion_makings.index')
+    //     ->with('success', $report->is_audit
+    //         ? 'Data audit berhasil diperbarui.'
+    //         : 'Data berhasil diperbarui.');
+    // }
+
     public function update(Request $request, $uuid)
     {
         // Ambil report utama
         $report = ReportEmulsionMaking::where('uuid', $uuid)->firstOrFail();
-        $header = HeaderEmulsionMaking::where('report_uuid', $report->uuid)->first();
+        $header = HeaderEmulsionMaking::where('report_uuid', $report->uuid)->firstOrFail();
+
+        // BARU: jenis emulsi adalah dasar pencocokan di QM 03, jangan diubah kalau sudah dipakai
+        if ($header->emulsion_type !== $request->emulsion_type
+            && ItemDetailProd::usingSource('emulsion', [$header->uuid])->exists()) {
+            return back()->withInput()->with('error',
+                'Jenis emulsi tidak bisa diubah karena sudah dipakai di Verifikasi Mixing/Chopping (QM 03).');
+        }
 
         // Update report utama
         $report->update([
@@ -524,32 +614,38 @@ class ReportEmulsionMakingController extends Controller
             'production_code' => $request->production_code,
         ]);
 
+        // BARU: kode produksi di QM 03 adalah snapshot, samakan bila diperbaiki di sini
+        if ($header->wasChanged('production_code')) {
+            ItemDetailProd::usingSource('emulsion', [$header->uuid])
+                ->update(['prod_code' => $header->production_code]);
+        }
+
         // 🔹 Hapus detail lama, lalu simpan ulang (lebih sederhana & aman)
         DetailEmulsionMaking::where('header_uuid', $header->uuid)->delete();
         if ($request->has('details')) {
             foreach ($request->details as $detail) {
-            $detailModel = new DetailEmulsionMaking();
-            $detailModel->uuid = Str::uuid();
-            $detailModel->header_uuid = $header->uuid;
-            $detailModel->weight = $detail['weight'];
-            $detailModel->temperature = $detail['temperature'];
-            $detailModel->conformity = $detail['conformity'];
-            $detailModel->aging_index = $detail['aging_index'] ?? 0;
+                $detailModel = new DetailEmulsionMaking();
+                $detailModel->uuid = Str::uuid();
+                $detailModel->header_uuid = $header->uuid;
+                $detailModel->weight = $detail['weight'];
+                $detailModel->temperature = $detail['temperature'];
+                $detailModel->conformity = $detail['conformity'];
+                $detailModel->aging_index = $detail['aging_index'] ?? 0;
 
-            if (($detail['material_type'] ?? 'raw') === 'raw') {
-                // FK ke raw_material_uuid
-                $exists = \App\Models\RawMaterial::where('uuid', $detail['material_uuid'])->exists();
-                if ($exists) {
-                    $detailModel->raw_material_uuid = $detail['material_uuid'];
+                if (($detail['material_type'] ?? 'raw') === 'raw') {
+                    // FK ke raw_material_uuid
+                    $exists = \App\Models\RawMaterial::where('uuid', $detail['material_uuid'])->exists();
+                    if ($exists) {
+                        $detailModel->raw_material_uuid = $detail['material_uuid'];
+                    }
+                } else {
+                    // Premix di kolom baru
+                    $detailModel->material_uuid = $detail['material_uuid'];
+                    $detailModel->material_type = 'premix';
                 }
-            } else {
-                // Premix di kolom baru
-                $detailModel->material_uuid = $detail['material_uuid'];
-                $detailModel->material_type = 'premix';
-            }
 
-            $detailModel->save();
-        }
+                $detailModel->save();
+            }
         }
 
         // 🔹 Hapus aging lama, lalu simpan ulang
@@ -570,10 +666,10 @@ class ReportEmulsionMakingController extends Controller
         }
 
         return redirect()
-        ->route($report->is_audit ? 'report_emulsion_makings.audit' : 'report_emulsion_makings.index')
-        ->with('success', $report->is_audit
-            ? 'Data audit berhasil diperbarui.'
-            : 'Data berhasil diperbarui.');
+            ->route($report->is_audit ? 'report_emulsion_makings.audit' : 'report_emulsion_makings.index')
+            ->with('success', $report->is_audit
+                ? 'Data audit berhasil diperbarui.'
+                : 'Data berhasil diperbarui.');
     }
 
     public function import(Request $request)

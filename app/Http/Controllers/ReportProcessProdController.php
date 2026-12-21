@@ -7,7 +7,12 @@ use Illuminate\Support\Str;
 use App\Models\ReportProcessProd;
 use App\Models\DetailProcessProd;
 use App\Models\DetailRmArrival;
+use App\Models\DetailThawing;
+use App\Models\DetailBoilingTank;
+use App\Models\HeaderEmulsionMaking;
+use App\Models\ReportEmulsionMaking;
 use App\Models\ItemDetailProd;
+use App\Models\SteamerCookingDetail;
 use App\Models\Product;
 use App\Models\Formula;
 use App\Models\Formulation;
@@ -28,10 +33,13 @@ use App\Traits\HasBulkApproval;
 use App\Traits\HasBulkPdfExport;
 use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
+use App\Http\Controllers\Concerns\GuardsLinkedSources;
+use App\Models\DetailWeightStuffer;
+use Illuminate\Validation\ValidationException;
 
 class ReportProcessProdController extends Controller
 {
-    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController;
+    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController, GuardsLinkedSources;
 
     protected function auditModel(): string { return ReportProcessProd::class; }
     protected function auditRoutePrefix(): string { return 'report_process_productions'; }
@@ -408,34 +416,103 @@ class ReportProcessProdController extends Controller
         return redirect()->route('report_process_productions.index')->with('success', 'Data berhasil disimpan.');
     }
 
-    private const PROD_CODE_LOOKBACK_DAYS = 60; // tanyakan ke QC umur bahan yang wajar
+    private const PROD_CODE_LOOKBACK_DAYS = 1;
+
+    // prioritas bila kode yang sama ada di beberapa form: angka lebih besar menang
+    private const SOURCE_PRIORITY = ['rm_arrival' => 1, 'thawing' => 2, 'emulsion' => 3];
+
+    private const SOURCE_MODELS = [
+        'rm_arrival' => DetailRmArrival::class,
+        'thawing'    => DetailThawing::class,
+        'emulsion'   => HeaderEmulsionMaking::class,
+    ];
 
     public function getProdCodeOptions(Request $request)
     {
         $uuids = array_values(array_filter((array) $request->input('material_uuids', [])));
+        $names = (array) $request->input('names', []);   // [uuid bahan => nama bahan]
         $to    = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
         $from  = $to->copy()->subDays(self::PROD_CODE_LOOKBACK_DAYS);
 
-        $rows = DetailRmArrival::with('report:uuid,date')
+        $inRange = fn ($q) => $q->where('is_audit', false)
+            ->whereBetween('date', [$from->toDateString(), $to->toDateString()]);
+
+        $arrivals = DetailRmArrival::with('report:uuid,date')
             ->where(fn ($q) => $q->whereIn('material_uuid', $uuids)
                                 ->orWhereIn('raw_material_uuid', $uuids))
-            ->whereNotNull('production_code')
-            ->where('production_code', '!=', '')
-            ->whereHas('report', fn ($q) => $q
-                ->where('is_audit', false)
-                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
-            ->get();
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->whereHas('report', $inRange)
+            ->get()
+            ->map(fn ($d) => $this->prodCodeOption(
+                $d, 'rm_arrival',
+                in_array($d->material_uuid, $uuids) ? $d->material_uuid : $d->raw_material_uuid
+            ));
+
+        $thawings = DetailThawing::with('report:uuid,date')
+            ->whereIn('raw_material_uuid', $uuids)
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->whereHas('report', $inRange)
+            ->get()
+            ->map(fn ($d) => $this->prodCodeOption($d, 'thawing', $d->raw_material_uuid));
+
+        // QM 04: dicocokkan lewat nama bahan (mengandung jenis emulsi), bukan uuid
+        $typesByMaterial = collect($names)
+            ->map(fn ($name) => is_string($name) ? $this->matchEmulsionTypes($name) : [])
+            ->filter(fn ($types) => $types !== []);
+
+        $emulsions = collect();
+        if ($typesByMaterial->isNotEmpty()) {
+            $headers = HeaderEmulsionMaking::with('report:uuid,date')
+                ->whereIn('emulsion_type', $typesByMaterial->flatten()->unique()->all())
+                ->whereNotNull('production_code')->where('production_code', '!=', '')
+                ->whereHas('report', $inRange)
+                ->get();
+
+            $emulsions = $headers->flatMap(fn ($h) => $typesByMaterial
+                ->filter(fn ($types) => in_array($h->emulsion_type, $types, true))
+                ->keys()
+                ->map(fn ($materialUuid) => $this->prodCodeOption($h, 'emulsion', $materialUuid)));
+        }
 
         return response()->json(
-            $rows->sortByDesc(fn ($d) => $d->report->date)
-                ->groupBy(fn ($d) => in_array($d->material_uuid, $uuids)
-                    ? $d->material_uuid : $d->raw_material_uuid)
-                ->map(fn ($g) => $g->map(fn ($d) => [
-                    'value' => 'rm_arrival:' . $d->uuid,
-                    'text'  => $d->production_code . ' · ' . ($d->supplier ?: '-')
-                            . ' · ' . $d->report->date->format('d/m'),
-                ])->values())
+            $arrivals->concat($thawings)->concat($emulsions)
+                ->groupBy('material')
+                ->map(fn ($g) => $g
+                    ->sortByDesc('priority')
+                    ->unique('key')
+                    ->sortByDesc('date')
+                    ->map(fn ($o) => ['value' => $o['type'] . ':' . $o['uuid'], 'text' => $o['code']])
+                    ->values())
         );
+    }
+
+    private function matchEmulsionTypes(string $name): array
+    {
+        $n = $this->normalizeName($name);
+        if ($n === '') return [];
+
+        return array_values(array_filter(
+            ReportEmulsionMaking::EMULSION_TYPES,
+            fn ($type) => str_contains($n, $this->normalizeName($type))
+        ));
+    }
+
+    private function normalizeName(string $s): string
+    {
+        return preg_replace('/[^a-z0-9]+/', '', mb_strtolower($s));
+    }
+
+    private function prodCodeOption($detail, string $type, string $material): array
+    {
+        return [
+            'material' => $material,
+            'type'     => $type,
+            'uuid'     => $detail->uuid,
+            'code'     => $detail->production_code,
+            'key'      => mb_strtoupper(trim($detail->production_code)),
+            'priority' => self::SOURCE_PRIORITY[$type],
+            'date'     => Carbon::parse($detail->report->date)->toDateString(),
+        ];
     }
 
     private function resolveProdCode(?string $raw): array
@@ -444,14 +521,16 @@ class ReportProcessProdController extends Controller
         $raw  = trim((string) $raw);
         if ($raw === '') return $none;
 
-        if (str_starts_with($raw, 'rm_arrival:')) {
-            $src = DetailRmArrival::where('uuid', substr($raw, 11))
-                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
-                ->first();
+        foreach (self::SOURCE_MODELS as $type => $model) {
+            if (str_starts_with($raw, $type . ':')) {
+                $src = $model::where('uuid', substr($raw, strlen($type) + 1))
+                    ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                    ->first();
 
-            return $src
-                ? ['prod_code' => $src->production_code, 'source_type' => 'rm_arrival', 'source_uuid' => $src->uuid]
-                : $none;
+                return $src
+                    ? ['prod_code' => $src->production_code, 'source_type' => $type, 'source_uuid' => $src->uuid]
+                    : $none;
+            }
         }
 
         return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null]; // ketik manual
@@ -461,6 +540,16 @@ class ReportProcessProdController extends Controller
     public function destroy($uuid)
     {
         $report = ReportProcessProd::where('uuid', $uuid)->firstOrFail();
+
+        try {
+            $uuids = $report->detail()->pluck('uuid')->all();
+            $this->abortIfUsedInStuffing($uuids);
+            $this->abortIfUsedInBoilingTank($uuids);
+            $this->abortIfUsedInSteamer($uuids);
+        } catch (ValidationException $e) {
+            return back()->with('error', $e->validator->errors()->first('details'));
+        }
+
         $report->delete();
 
         return redirect()->route('report_process_productions.index')->with('success', 'Data berhasil dihapus.');
@@ -679,6 +768,30 @@ class ReportProcessProdController extends Controller
     public function update(Request $request, $uuid)
     {
         $report = ReportProcessProd::where('uuid', $uuid)->firstOrFail();
+        $detail = $report->detail->first();
+
+        // BARU: produk dasar link ke QM 06, jangan diubah kalau sudah dipakai
+        if ($detail) {
+            $oldName = $detail->product?->product_name;
+            $newName = Product::where('uuid', $request->product_uuid)->value('product_name');
+
+            if ($oldName !== $newName) {
+                if (DetailWeightStuffer::usingSource('process_prod', [$detail->uuid])->exists()) {
+                    return back()->withInput()->with('error',
+                        'Produk tidak bisa diubah karena sudah dipakai di Verifikasi Proses Stuffing (QM 06).');
+                }
+
+                if (DetailBoilingTank::usingSource('process_prod', [$detail->uuid])->exists()) {
+                    return back()->withInput()->with('error',
+                        'Produk tidak bisa diubah karena sudah dipakai di Verifikasi Pemasakan Boiling Tank (QM 11).');
+                }
+
+                if (SteamerCookingDetail::usingSource('process_prod', [$detail->uuid])->exists()) {
+                    return back()->withInput()->with('error',
+                        'Produk tidak bisa diubah karena sudah dipakai di Verifikasi Pemasakan di Steamer (QM 10).');
+                }
+            }
+        }
 
         // Update Report Utama
         $report->update([
@@ -707,6 +820,17 @@ class ReportProcessProdController extends Controller
                 'hasil_penggilingan' => $request->hasil_penggilingan,
                 'hasil_pencampuran' => $request->hasil_pencampuran,
             ]);
+
+            if ($detail->wasChanged('production_code')) {
+                DetailWeightStuffer::usingSource('process_prod', [$detail->uuid])
+                    ->update(['production_code' => $detail->production_code]);
+
+                DetailBoilingTank::usingSource('process_prod', [$detail->uuid])
+                    ->update(['kode_produksi' => $detail->production_code]);
+
+                SteamerCookingDetail::usingSource('process_prod', [$detail->uuid])
+                    ->update(['production_code' => $detail->production_code]);
+            }
 
             $submittedUuids = $request->formulation_uuids ?? [];
 

@@ -20,10 +20,13 @@ use App\Traits\HasBulkPdfExport;
 use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
 use App\Http\Controllers\Traits\HasExcelImport;
+use App\Http\Controllers\Concerns\GuardsLinkedSources;
+use Illuminate\Validation\ValidationException;
 
 class ReportThawingController extends Controller
 {
     use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController;
+    use GuardsLinkedSources; 
 
     protected function auditModel(): string { return ReportThawing::class; }
     protected function auditRoutePrefix(): string { return 'report_thawings'; }
@@ -295,18 +298,46 @@ class ReportThawingController extends Controller
         return redirect()->back()->with('success', 'Laporan berhasil disetujui.');
     }
 
+    // public function destroy($uuid)
+    // {
+    //     DB::beginTransaction();
+
+    //     try {
+
+    //         $report = ReportThawing::where('uuid', $uuid)->firstOrFail();
+
+    //         // hapus detail dulu
+    //         DetailThawing::where('report_uuid', $report->uuid)->delete();
+
+    //         // hapus report
+    //         $report->delete();
+
+    //         DB::commit();
+
+    //         return redirect()
+    //             ->route('report_thawings.index')
+    //             ->with('success', 'Report thawing berhasil dihapus');
+
+    //     } catch (\Exception $e) {
+
+    //         DB::rollBack();
+
+    //         return back()
+    //             ->with('error', 'Gagal menghapus laporan');
+    //     }
+    // }
+
     public function destroy($uuid)
     {
         DB::beginTransaction();
 
         try {
-
             $report = ReportThawing::where('uuid', $uuid)->firstOrFail();
 
-            // hapus detail dulu
-            DetailThawing::where('report_uuid', $report->uuid)->delete();
+            $detailUuids = DetailThawing::where('report_uuid', $report->uuid)->pluck('uuid')->all();
+            $this->abortIfUsedInProduction('thawing', $detailUuids);
 
-            // hapus report
+            DetailThawing::where('report_uuid', $report->uuid)->delete();
             $report->delete();
 
             DB::commit();
@@ -315,12 +346,17 @@ class ReportThawingController extends Controller
                 ->route('report_thawings.index')
                 ->with('success', 'Report thawing berhasil dihapus');
 
+        } catch (ValidationException $e) {
+
+            DB::rollBack();
+
+            return back()->with('error', $e->validator->errors()->first('details'));
+
         } catch (\Exception $e) {
 
             DB::rollBack();
 
-            return back()
-                ->with('error', 'Gagal menghapus laporan');
+            return back()->with('error', 'Gagal menghapus laporan');
         }
     }
 
@@ -440,19 +476,91 @@ class ReportThawingController extends Controller
         ));
     }
 
+    // public function update(Request $request, $uuid)
+    // {
+    //     $request->validate([
+    //         'date' => 'required|date',
+    //         'shift' => 'required',
+    //         'details' => 'required|array',
+    //         'details.*.raw_material_uuid' => 'required|uuid',
+    //     ]);
+
+    //     DB::beginTransaction();
+
+    //     try {
+
+    //         $report = ReportThawing::where('uuid', $uuid)->firstOrFail();
+
+    //         $shift = auth()->user()->hasRole('QC Inspector')
+    //             ? session('shift_number') . '-' . session('shift_group')
+    //             : ($request->shift ?? 'NON-SHIFT');
+
+    //         $report->update([
+    //             'date' => $request->date,
+    //             'shift' => $shift,
+    //             'known_by' => $request->known_by,
+    //             'approved_by' => $request->approved_by,
+    //         ]);
+
+    //         // hapus semua detail lama
+    //         DetailThawing::where('report_uuid', $report->uuid)->delete();
+
+    //         // insert ulang
+    //         foreach ($request->details as $detail) {
+
+    //             if (empty($detail['raw_material_uuid'])) {
+    //                 continue;
+    //             }
+
+    //             DetailThawing::create([
+    //                 'uuid' => Str::uuid(),
+    //                 'report_uuid' => $report->uuid,
+    //                 'raw_material_uuid' => $detail['raw_material_uuid'] ?? null,
+    //                 'start_thawing_time' => $detail['start_thawing_time'] ?? null,
+    //                 'end_thawing_time' => $detail['end_thawing_time'] ?? null,
+    //                 'package_condition' => $detail['package_condition'] ?? null,
+    //                 'production_code' => $detail['production_code'] ?? null,
+    //                 'qty' => $detail['qty'] ?? null,
+    //                 'room_condition' => $detail['room_condition'] ?? null,
+    //                 'inspection_time' => $detail['inspection_time'] ?? null,
+    //                 'room_temp' => $detail['room_temp'] ?? null,
+    //                 'water_temp' => $detail['water_temp'] ?? null,
+    //                 'product_temp' => $detail['product_temp'] ?? null,
+    //                 'product_condition' => $detail['product_condition'] ?? null,
+    //             ]);
+    //         }
+
+    //         DB::commit();
+
+    //         return redirect()
+    //         ->route($report->is_audit ? 'report_thawings.audit' : 'report_thawings.index')
+    //         ->with('success', $report->is_audit
+    //             ? 'Data audit berhasil diperbarui.'
+    //             : 'Data berhasil diperbarui.');
+
+    //     } catch (\Exception $e) {
+
+    //         DB::rollBack();
+
+    //         return back()
+    //             ->withInput()
+    //             ->with('error', 'Gagal memperbarui data');
+    //     }
+    // }
+
     public function update(Request $request, $uuid)
     {
         $request->validate([
             'date' => 'required|date',
             'shift' => 'required',
             'details' => 'required|array',
+            'details.*.uuid' => 'nullable|uuid',
             'details.*.raw_material_uuid' => 'required|uuid',
         ]);
 
         DB::beginTransaction();
 
         try {
-
             $report = ReportThawing::where('uuid', $uuid)->firstOrFail();
 
             $shift = auth()->user()->hasRole('QC Inspector')
@@ -466,20 +574,17 @@ class ReportThawingController extends Controller
                 'approved_by' => $request->approved_by,
             ]);
 
-            // hapus semua detail lama
-            DetailThawing::where('report_uuid', $report->uuid)->delete();
+            // hanya baris milik laporan ini yang boleh di-update
+            $existing = DetailThawing::where('report_uuid', $report->uuid)->get()->keyBy('uuid');
+            $kept = [];
 
-            // insert ulang
             foreach ($request->details as $detail) {
-
                 if (empty($detail['raw_material_uuid'])) {
                     continue;
                 }
 
-                DetailThawing::create([
-                    'uuid' => Str::uuid(),
-                    'report_uuid' => $report->uuid,
-                    'raw_material_uuid' => $detail['raw_material_uuid'] ?? null,
+                $data = [
+                    'raw_material_uuid' => $detail['raw_material_uuid'],
                     'start_thawing_time' => $detail['start_thawing_time'] ?? null,
                     'end_thawing_time' => $detail['end_thawing_time'] ?? null,
                     'package_condition' => $detail['package_condition'] ?? null,
@@ -491,16 +596,46 @@ class ReportThawingController extends Controller
                     'water_temp' => $detail['water_temp'] ?? null,
                     'product_temp' => $detail['product_temp'] ?? null,
                     'product_condition' => $detail['product_condition'] ?? null,
-                ]);
+                ];
+
+                $row = !empty($detail['uuid']) ? $existing->get($detail['uuid']) : null;
+
+                if ($row) {
+                    $row->update($data);
+                } else {
+                    $row = DetailThawing::create($data + [
+                        'uuid' => (string) Str::uuid(),
+                        'report_uuid' => $report->uuid,
+                    ]);
+                }
+
+                $kept[] = $row->uuid;
+            }
+
+            // baris yang dibuang user dari form
+            $removed = $existing->keys()->diff($kept)->values();
+
+            if ($removed->isNotEmpty()) {
+                $this->abortIfUsedInProduction('thawing', $removed->all());
+                DetailThawing::whereIn('uuid', $removed)->delete();
             }
 
             DB::commit();
 
             return redirect()
-            ->route($report->is_audit ? 'report_thawings.audit' : 'report_thawings.index')
-            ->with('success', $report->is_audit
-                ? 'Data audit berhasil diperbarui.'
-                : 'Data berhasil diperbarui.');
+                ->route($report->is_audit ? 'report_thawings.audit' : 'report_thawings.index')
+                ->with('success', $report->is_audit
+                    ? 'Data audit berhasil diperbarui.'
+                    : 'Data berhasil diperbarui.');
+
+        } catch (ValidationException $e) {
+
+            DB::rollBack();
+
+            return back()
+                ->withInput()
+                ->withErrors($e->errors())
+                ->with('error', $e->validator->errors()->first('details'));
 
         } catch (\Exception $e) {
 

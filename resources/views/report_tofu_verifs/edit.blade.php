@@ -67,8 +67,16 @@
                 <div class="detail-row row">
                     <div class="col-md-4">
                         <label>Kode Produksi</label>
-                        <input type="text" name="products[{{ $i }}][production_code]" class="form-control production-code"
-                            value="{{ $product->production_code }}">
+                        @php
+                            $linked = $product->source_type === 'smoke_house' && $product->source && !$product->source->report?->is_audit;
+                            $codeValue = $linked ? 'smoke_house:' . $product->source_uuid : $product->production_code;
+                        @endphp
+                        <select name="products[{{ $i }}][production_code]" class="form-control production-code">
+                            <option value=""></option>
+                            @if ($product->production_code)
+                                <option value="{{ $codeValue }}" selected>{{ $product->production_code }}</option>
+                            @endif
+                        </select>
                     </div>
                     <div class="col-md-4">
                         <label>Best Before</label>
@@ -147,7 +155,9 @@
         </div>
     </form>
 </div>
+@endsection
 
+@section('script')
 <script>
 function formatDateLocal(date) {
     const year = date.getFullYear();
@@ -217,24 +227,35 @@ function calculateExpirationDate(batchCode, expirationMonths) {
 }
 
 
-document.addEventListener('input', function (e) {
-    if (!e.target.classList.contains('production-code')) return;
+function loadCodes() {
+    const $code = $('select.production-code');
+    $code.find('option:not(:selected)').filter((i, o) => o.value !== '').remove();
 
-    const row = e.target.closest('.detail-row');
-    const bestBeforeInput = row.querySelector('.best-before');
+    $.get(@json(route('report_tofu_verifs.prod_code_options')), {
+        date: $('input[name="date"]').val()
+    }, function (rows) {
+        const value = String($code.val() || '');
+        const text = $code.find(':selected').text();
+        const linked = value.startsWith('smoke_house:');
 
-    // ambil QA01
-    const match = e.target.value.match(/([A-Z]{2}\d{2})/i);
-    if (!match) {
-        bestBeforeInput.value = '';
-        return;
-    }
+        rows.filter(r => r.value !== value && !(linked && r.text === text))
+            .forEach(r => $code.append(new Option(r.text, r.value, false, false)));
+    });
+}
 
-    const batchCode = match[1].toUpperCase();
-    const expirationMonths = 24;
+$(function () {
+    $('select.production-code').select2({ tags: true, allowClear: true, width: '100%', placeholder: 'Pilih / ketik kode produksi' });
+    loadCodes();
+});
 
-    const result = calculateExpirationDate(batchCode, expirationMonths);
-    bestBeforeInput.value = result ? result.expiration_date : '';
+$('input[name="date"]').on('change', loadCodes);
+
+$(document).on('change', 'select.production-code', function () {
+    const match = $(this).find(':selected').text().match(/[A-Z]{2}\d{2}/i);
+    const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
+    $(this).closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
 });
 </script>
 @endsection
+
+

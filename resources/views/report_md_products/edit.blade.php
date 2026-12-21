@@ -23,6 +23,9 @@
             <h4 class="mb-4">Edit Verifikasi Kinerja Metal Detector Produk</h4>
         </div>
         <div class="card-body">
+            @if ($errors->any())
+                <div class="alert alert-danger">{{ $errors->first() }}</div>
+            @endif
             <form method="POST" action="{{ route('report_md_products.update', $report->uuid) }}">
                 @csrf
                 @method('PUT')
@@ -44,6 +47,7 @@
                 <h5 class="mt-5">Detail Pemeriksaan</h5>
                 @foreach ($report->details as $i => $detail)
                 <div class="border rounded p-3 mb-3 detail-item">
+                    <input type="hidden" name="details[{{ $i }}][uuid]" value="{{ $detail->uuid }}">
                     <div class="d-flex justify-content-between align-items-center mb-3">
                         <strong>Pemeriksaan #<span class="detail-number">{{ $loop->iteration }}</span></strong>
                         <button type="button" class="btn btn-sm btn-danger btn-remove-detail">
@@ -83,8 +87,16 @@
                     <div class="detail-row">
                         <div class="mb-3">
                             <label>Kode Produksi</label>
-                            <input type="text" name="details[{{ $i }}][production_code]" class="form-control production-code"
-                                value="{{ $detail->production_code }}">
+                            @php
+                                $linked = $detail->source_type === 'packaging_verif' && $detail->source && !$detail->source->report?->is_audit;
+                                $codeValue = $linked ? 'packaging_verif:' . $detail->source_uuid : $detail->production_code;
+                            @endphp
+                            <select name="details[{{ $i }}][production_code]" class="form-control production-code">
+                                <option value=""></option>
+                                @if ($detail->production_code)
+                                    <option value="{{ $codeValue }}" selected>{{ $detail->production_code }}</option>
+                                @endif
+                            </select>
                         </div>
 
                         <div class="mb-3">
@@ -192,7 +204,9 @@
         </div>
     </div>
 </div>
+@endsection
 
+@section('script')
 <script>
 function formatDateLocal(date) {
     const year = date.getFullYear();
@@ -202,58 +216,31 @@ function formatDateLocal(date) {
 }
 
 function parseBatchCodeToDate(batchCode) {
-    if (!batchCode || batchCode.length < 4) {
+    if (!batchCode || batchCode.length < 4) return null;
+
+    const year = 2009 + (batchCode[0].toUpperCase().charCodeAt(0) - 'A'.charCodeAt(0));
+    const month = batchCode[1].toUpperCase().charCodeAt(0) - 'A'.charCodeAt(0) + 1;
+    const day = parseInt(batchCode.substring(2, 4), 10);
+
+    if (isNaN(year) || month < 1 || month > 12 || isNaN(day) || day < 1 || day > 31) {
         return null;
     }
 
-    try {
-        const yearChar = batchCode[0].toUpperCase();
-        const baseYear = 2009;
-        const year = baseYear + (yearChar.charCodeAt(0) - 'A'.charCodeAt(0));
-
-        const monthChar = batchCode[1].toUpperCase();
-        const month = (monthChar.charCodeAt(0) - 'A'.charCodeAt(0)) + 1;
-
-        const day = parseInt(batchCode.substring(2, 4), 10);
-
-        if (
-            isNaN(year) ||
-            isNaN(month) || month < 1 || month > 12 ||
-            isNaN(day) || day < 1 || day > 31
-        ) {
-            return null;
-        }
-
-        return new Date(year, month - 1, day);
-    } catch (e) {
-        return null;
-    }
+    return new Date(year, month - 1, day);
 }
 
 function calculateExpirationDate(batchCode, expirationMonths) {
     const productionDate = parseBatchCodeToDate(batchCode);
-
-    if (!productionDate || isNaN(expirationMonths)) {
-        return null;
-    }
+    if (!productionDate || isNaN(expirationMonths)) return null;
 
     const originalDay = productionDate.getDate();
 
-    let expirationDate = new Date(
-        productionDate.getFullYear(),
-        productionDate.getMonth(),
-        originalDay
-    );
-
+    // mulai dari tanggal 1 supaya setMonth tidak meluber ke bulan berikutnya
+    const expirationDate = new Date(productionDate.getFullYear(), productionDate.getMonth(), 1);
     expirationDate.setMonth(expirationDate.getMonth() + expirationMonths);
 
-    const lastDayOfNewMonth = new Date(
-        expirationDate.getFullYear(),
-        expirationDate.getMonth() + 1,
-        0
-    ).getDate();
-
-    expirationDate.setDate(Math.min(originalDay, lastDayOfNewMonth));
+    const lastDay = new Date(expirationDate.getFullYear(), expirationDate.getMonth() + 1, 0).getDate();
+    expirationDate.setDate(Math.min(originalDay, lastDay));
 
     return {
         production_date: formatDateLocal(productionDate),
@@ -261,27 +248,72 @@ function calculateExpirationDate(batchCode, expirationMonths) {
     };
 }
 
+const indexOf = el => el.name.match(/details\[(\d+)\]/)[1];
 
-document.addEventListener('input', function (e) {
-    if (!e.target.classList.contains('production-code')) return;
+function initCodeSelect($el) {
+    $el.select2({
+        tags: true,
+        allowClear: true,
+        width: '100%',
+        placeholder: 'Pilih / ketik kode produksi'
+    });
+}
 
-    const row = e.target.closest('.detail-row');
-    const bestBeforeInput = row.querySelector('.best-before');
+function loadCodes(index) {
+    const $product = $(`select[name="details[${index}][product_uuid]"]`);
+    const $code = $(`select[name="details[${index}][production_code]"]`);
+    const productUuid = $product.val();
 
-    // ambil QA01
-    const match = e.target.value.match(/([A-Z]{2}\d{2})/i);
-    if (!match) {
-        bestBeforeInput.value = '';
-        return;
-    }
+    // buang opsi lama, kecuali yang sedang terpilih dan opsi kosong
+    $code.find('option:not(:selected)').filter((i, o) => o.value !== '').remove();
 
-    const batchCode = match[1].toUpperCase();
-    const expirationMonths = 24;
+    if (!productUuid || productUuid === 'test-pieces') return;
 
-    const result = calculateExpirationDate(batchCode, expirationMonths);
-    bestBeforeInput.value = result ? result.expiration_date : '';
+    $.get(@json(route('report_md_products.packaging_options')), {
+        product_uuid: productUuid,
+        date: $('input[name="date"]').val()
+    }, function (rows) {
+        // abaikan respons kalau produk sudah diganti
+        if ($product.val() !== productUuid) return;
+
+        const currentValue = String($code.val() || '');
+        const currentText = $code.find(':selected').text();
+        const linked = currentValue.startsWith('packaging_verif:');
+
+        rows.filter(r => r.value !== currentValue && !(linked && r.text === currentText))
+            .forEach(r => $code.append(new Option(r.text, r.value, false, false)));
+    });
+}
+
+$(function () {
+    $('select.production-code').each(function () {
+        initCodeSelect($(this));
+        loadCodes(indexOf(this));
+    });
 });
 
+// ganti produk: kosongkan kode, muat opsi baru
+$(document).on('change', 'select[name$="[product_uuid]"]', function () {
+    const index = indexOf(this);
+    $(`select[name="details[${index}][production_code]"]`).val('').trigger('change');
+    loadCodes(index);
+});
+
+// ganti tanggal: muat ulang opsi semua baris
+$('input[name="date"]').on('change', function () {
+    $('select[name$="[product_uuid]"]').each(function () {
+        loadCodes(indexOf(this));
+    });
+});
+
+// kode dipilih/diketik: hitung best before
+$(document).on('change', 'select.production-code', function () {
+    const match = $(this).find(':selected').text().match(/[A-Z]{2}\d{2}/i);
+    const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
+    $(this).closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
+});
+
+// hapus baris detail
 document.addEventListener('click', function (e) {
     const btn = e.target.closest('.btn-remove-detail');
     if (!btn) return;
@@ -290,7 +322,6 @@ document.addEventListener('click', function (e) {
 
     const removeItem = () => {
         item.remove();
-        // renumber ulang label
         document.querySelectorAll('.detail-item .detail-number')
             .forEach((el, i) => el.textContent = i + 1);
     };
@@ -313,6 +344,5 @@ document.addEventListener('click', function (e) {
         removeItem();
     }
 });
-
 </script>
 @endsection

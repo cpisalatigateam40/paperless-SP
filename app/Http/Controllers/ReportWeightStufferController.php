@@ -11,6 +11,7 @@ use App\Models\HitechStuffer;
 use App\Models\VemagStuffer;
 use App\Models\Vemag2Stuffer;
 use App\Models\HandtmannStuffer;
+use App\Models\DetailProcessProd;
 use App\Models\Area;
 use App\Models\CaseStuffer;
 use App\Models\WeightStuffer;
@@ -29,10 +30,11 @@ use Illuminate\Support\Facades\Storage;
 use App\Traits\HasBulkPdfExport;
 use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
+use App\Http\Controllers\Concerns\GuardsLinkedSources;
 
 class ReportWeightStufferController extends Controller
 {
-    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController;
+    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController, GuardsLinkedSources;
 
     protected function auditModel(): string { return ReportWeightStuffer::class; }
     protected function auditRoutePrefix(): string { return 'report_weight_stuffers'; }
@@ -242,11 +244,14 @@ class ReportWeightStufferController extends Controller
         ]);
 
         foreach ($request->details as $key => $detail) {
+            $src = $this->resolveProdCode($detail['production_code'] ?? null, $detail['product_uuid'] ?? null);
             $detailModel = DetailWeightStuffer::create([
                 'uuid' => Str::uuid(),
                 'report_uuid' => $report->uuid,
                 'product_uuid' => $detail['product_uuid'],
-                'production_code' => $detail['production_code'],
+                'production_code' => $src['prod_code'],
+                'source_type'     => $src['source_type'],
+                'source_uuid'     => $src['source_uuid'],
                 'time' => $detail['time'],
                 'machine'          => $detail['machine'] ?? null,
                 'weight_standard' => $detail['weight_standard'] ?? null,
@@ -380,14 +385,71 @@ class ReportWeightStufferController extends Controller
         return redirect()->route('report_weight_stuffers.index')->with('success', 'Laporan berhasil disimpan.');
     }
 
+    private const PROD_CODE_LOOKBACK_DAYS = 1; // hari ini + kemarin
+
+    public function getProdCodeOptions(Request $request)
+    {
+        $productName = Product::where('uuid', $request->product_uuid)->value('product_name');
+        if (!$productName) {
+            return response()->json([]);
+        }
+
+        $to   = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
+        $from = $to->copy()->subDays(self::PROD_CODE_LOOKBACK_DAYS);
+
+        $rows = DetailProcessProd::with('report:uuid,date')
+            ->whereHas('product', fn ($q) => $q->where('product_name', $productName))
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->whereHas('report', fn ($q) => $q->where('is_audit', false)
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get();
+
+        return response()->json(
+            $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
+                ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
+                ->map(fn ($d) => ['value' => 'process_prod:' . $d->uuid, 'text' => $d->production_code])
+                ->values()
+        );
+    }
+
+    private function resolveProdCode(?string $raw, ?string $productUuid): array
+    {
+        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $raw    = trim((string) $raw);
+        $prefix = 'process_prod:';
+
+        if ($raw === '') return $none;
+
+        if (str_starts_with($raw, $prefix)) {
+            $src = DetailProcessProd::with('product')
+                ->where('uuid', substr($raw, strlen($prefix)))
+                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                ->first();
+
+            // produk di baris QM 06 harus sama dengan produk di QM 03
+            $name = fn ($v) => mb_strtolower(trim((string) $v));
+            $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
+
+            return ($src && $name($src->product?->product_name) === $name($rowProduct))
+                ? ['prod_code' => $src->production_code, 'source_type' => 'process_prod', 'source_uuid' => $src->uuid]
+                : $none;
+        }
+
+        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null]; // ketik manual
+    }
+
     public function destroy($uuid)
     {
         $report = ReportWeightStuffer::where('uuid', $uuid)->firstOrFail();
+
+        if (!$report->is_audit) {
+            $this->abortIfUsedInSmokeHouse($report->details()->pluck('uuid')->all());
+        }
+
         $report->delete();
 
         return back()->with('success', 'Laporan berhasil dihapus.');
     }
-
     public function addDetailForm($uuid)
     {
         $report = ReportWeightStuffer::where('uuid', $uuid)->firstOrFail();
@@ -404,11 +466,14 @@ class ReportWeightStufferController extends Controller
         $report = ReportWeightStuffer::where('uuid', $uuid)->firstOrFail();
 
         foreach ($request->details as $key => $detail) {
+            $src = $this->resolveProdCode($detail['production_code'] ?? null, $detail['product_uuid'] ?? null);
             $detailModel = DetailWeightStuffer::create([
                 'uuid'                     => Str::uuid(),
                 'report_uuid'              => $report->uuid,
                 'product_uuid'             => $detail['product_uuid'],
-                'production_code'          => $detail['production_code'],
+                'production_code' => $src['prod_code'],
+                'source_type'     => $src['source_type'],
+                'source_uuid'     => $src['source_uuid'],
                 'time'                     => $detail['time'],
                 'machine'                  => $detail['machine'] ?? null,
                 'gramase'                  => $detail['gramase'] ?? null,
@@ -695,6 +760,13 @@ public function exportPdf($uuid, $detail_uuid)
             'shift' => $request->shift ?? $report->shift,
         ]);
 
+        $oldUuids  = $report->details->pluck('uuid')->all();
+        $keptUuids = collect($request->details)->pluck('uuid')->filter()->intersect($oldUuids)->values()->all();
+
+        if (!$report->is_audit) {
+            $this->abortIfUsedInSmokeHouse(array_values(array_diff($oldUuids, $keptUuids)));
+        }
+
         // Hapus semua data lama kecuali dokumentasi (dihandle terpisah)
         foreach ($report->details as $oldDetail) {
             TownsendStuffer::where('detail_uuid', $oldDetail->uuid)->delete();
@@ -712,11 +784,16 @@ public function exportPdf($uuid, $detail_uuid)
 
         // Buat detail baru
         foreach ($request->details as $key => $detail) {
+            $src = $this->resolveProdCode($detail['production_code'] ?? null, $detail['product_uuid'] ?? null);
             $detailModel = DetailWeightStuffer::create([
-                'uuid'                     => Str::uuid(),
+                'uuid' => in_array($detail['uuid'] ?? null, $oldUuids, true)
+                    ? $detail['uuid']
+                    : (string) Str::uuid(),
                 'report_uuid'              => $report->uuid,
                 'product_uuid'             => $detail['product_uuid'],
-                'production_code'          => $detail['production_code'],
+                'production_code'          => $src['prod_code'],
+                'source_type'              => $src['source_type'],
+                'source_uuid'              => $src['source_uuid'],
                 'time'                     => $detail['time'],
                 'machine'                  => $detail['machine'] ?? null,
                 'gramase'                  => $detail['gramase'] ?? null,

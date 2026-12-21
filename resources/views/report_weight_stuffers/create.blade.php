@@ -57,7 +57,9 @@
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label>Kode Produksi</label>
-                                <input type="text" name="details[0][production_code]" class="form-control" placeholder="mis: QD14317" required>
+                                <select name="details[0][production_code]" class="form-control prod-code-select">
+                                    <option></option>
+                                </select>
                             </div>
                             <div class="col-md-6">
                                 <label>Nama Mesin</label>
@@ -288,6 +290,67 @@ let detailIndex = 0;
 // supaya bisa di-clone bersih tanpa bawaan select2.
 const blockTemplateHtml = detailsContainer.querySelector('.detail-block').outerHTML;
 
+const prodCodeUrl = @json(route('report_weight_stuffers.getProdCodeOptions'));
+
+function loadProdCodes(block, keepSelection) {
+    const productSel = block.querySelector('.select2-product');
+    const codeSel    = block.querySelector('.prod-code-select');
+    const date       = document.querySelector('input[name="date"]').value;
+
+    // ganti tanggal: pertahankan pilihan lama. ganti produk: kosongkan
+    const keepVal  = keepSelection ? codeSel.value : '';
+    const keepText = (keepSelection && codeSel.selectedOptions[0]) ? codeSel.selectedOptions[0].text : '';
+
+    // abaikan respons lama bila produk diganti cepat-cepatan
+    const token = codeSel._token = Symbol();
+
+    const render = function (opts) {
+        if ($(codeSel).data('select2')) $(codeSel).select2('destroy');
+        codeSel.innerHTML = '<option></option>';
+        opts.forEach(function (o) { codeSel.add(new Option(o.text, o.value)); });
+
+        if (keepVal) {
+            if (![...codeSel.options].some(function (o) { return o.value === keepVal; })) {
+                codeSel.add(new Option(keepText || keepVal, keepVal));
+            }
+            codeSel.value = keepVal;
+        } else if (opts.length === 1) {
+            codeSel.value = opts[0].value;   // hanya satu kode: pilih otomatis
+        }
+
+        $(codeSel).select2({
+            width: '100%',
+            tags: true,
+            placeholder: 'Kode Produksi',
+            allowClear: true,
+            dropdownParent: $(block)
+        });
+    };
+
+    if (!productSel.value) { render([]); return Promise.resolve(); }
+
+    return fetch(prodCodeUrl + '?' + new URLSearchParams({ product_uuid: productSel.value, date: date }))
+        .then(function (r) {
+            if (!r.ok) throw new Error('prod-code-options HTTP ' + r.status);
+            return r.json();
+        })
+        .then(function (opts) { if (codeSel._token === token) render(opts); })
+        .catch(function (err) { console.error(err); if (codeSel._token === token) render([]); });
+}
+
+// block pertama
+loadProdCodes(detailsContainer.querySelector('.detail-block'), false);
+
+// produk di sebuah block diganti -> muat ulang kode block itu saja
+$(detailsContainer).on('change', '.select2-product', function () {
+    loadProdCodes(this.closest('.detail-block'), false);
+});
+
+// tanggal laporan diganti -> muat ulang semua block, pilihan tetap dipertahankan
+$('input[name="date"]').on('change', function () {
+    detailsContainer.querySelectorAll('.detail-block').forEach(function (b) { loadProdCodes(b, true); });
+});
+
 function initSelect2(scope) {
     $(scope).find('.select2-product').select2({
         width: '100%',
@@ -371,11 +434,13 @@ document.getElementById('addDetailBlock').addEventListener('click', function () 
     // Copy Nama Produk, Kode Produksi, Gramase dari block terakhir sebelumnya
     const lastBlock = detailsContainer.querySelector('.detail-block:last-of-type');
     const prevProductSelect = lastBlock.querySelector('.select2-product');
-    const prevCode = lastBlock.querySelector('input[name$="[production_code]"]');
+    const prevCodeSel = lastBlock.querySelector('.prod-code-select');
     const prevGramase = lastBlock.querySelector('input[name$="[gramase]"]');
 
+    const prevCodeVal  = prevCodeSel.value;
+    const prevCodeText = prevCodeSel.selectedOptions[0] ? prevCodeSel.selectedOptions[0].text : '';
+
     newBlock.querySelector('.select2-product').value = prevProductSelect.value;
-    newBlock.querySelector('input[name$="[production_code]"]').value = prevCode.value;
     newBlock.querySelector('input[name$="[gramase]"]').value = prevGramase.value;
 
     newBlock.querySelector('.remove-detail-block').style.display = 'inline-block';
@@ -384,6 +449,15 @@ document.getElementById('addDetailBlock').addEventListener('click', function () 
 
     detailsContainer.appendChild(newBlock);
     initSelect2(newBlock);
+
+    loadProdCodes(newBlock, false).then(function () {
+        if (!prevCodeVal) return;
+        const sel = newBlock.querySelector('.prod-code-select');
+        if (![...sel.options].some(function (o) { return o.value === prevCodeVal; })) {
+            sel.add(new Option(prevCodeText || prevCodeVal, prevCodeVal));
+        }
+        $(sel).val(prevCodeVal).trigger('change');
+    });
 
     newBlock.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });

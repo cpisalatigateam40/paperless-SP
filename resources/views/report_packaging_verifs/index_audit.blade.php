@@ -229,9 +229,7 @@
                                                 @if($i == 1)
                                                 <td rowspan="5">{{ \Carbon\Carbon::parse($d->time)->format('H:i') }}</td>
                                                 <td rowspan="5">{{ $d->product->product_name ?? '-' }}</td>
-                                                <td rowspan="5">{{ !empty($d->gramase)
-                                                    ? $d->gramase
-                                                    : ($d->product->nett_weight ?? '-') }} g</td>
+                                                <td rowspan="5">{{ filled($d->gramase) ? (float) $d->gramase . ' g' : '-' }}</td>
                                                 <td rowspan="5">{{ $d->production_code ?? '-' }}</td>
                                                 <td rowspan="5">
                                                     @if(!empty($d->upload_md_multi))

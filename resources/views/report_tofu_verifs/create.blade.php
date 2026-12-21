@@ -47,7 +47,7 @@
                 <div class="detail-row row">
                     <div class="col-md-4">
                         <label>Kode Produksi</label>
-                        <input type="text" name="products[{{ $i }}][production_code]" class="form-control production-code">
+                        <select name="products[{{ $i }}][production_code]" class="form-control production-code"></select>
                     </div>
                     <div class="col-md-4">
                         <label>Best Before</label>
@@ -123,7 +123,9 @@
 
 </form>
 </div>
+@endsection
 
+@section('script')
 <script>
 function formatDateLocal(date) {
     const year = date.getFullYear();
@@ -193,24 +195,34 @@ function calculateExpirationDate(batchCode, expirationMonths) {
 }
 
 
-document.addEventListener('input', function (e) {
-    if (!e.target.classList.contains('production-code')) return;
+function loadCodes() {
+    const $code = $('select.production-code');
+    $code.find('option:not(:selected)').filter((i, o) => o.value !== '').remove();
 
-    const row = e.target.closest('.detail-row');
-    const bestBeforeInput = row.querySelector('.best-before');
+    $.get(@json(route('report_tofu_verifs.prod_code_options')), {
+        date: $('input[name="date"]').val()
+    }, function (rows) {
+        const current = $code.find(':selected').text();
+        rows.filter(r => r.text !== current)
+            .forEach(r => $code.append(new Option(r.text, r.value, false, false)));
+    });
+}
 
-    // ambil QA01
-    const match = e.target.value.match(/([A-Z]{2}\d{2})/i);
-    if (!match) {
-        bestBeforeInput.value = '';
-        return;
-    }
+$(function () {
+    const $code = $('select.production-code');
+    $code.append(new Option('', '', true, true));
+    $code.select2({ tags: true, allowClear: true, width: '100%', placeholder: 'Pilih / ketik kode produksi' });
+    loadCodes();
+});
 
-    const batchCode = match[1].toUpperCase();
-    const expirationMonths = 24;
+$('input[name="date"]').on('change', loadCodes);
 
-    const result = calculateExpirationDate(batchCode, expirationMonths);
-    bestBeforeInput.value = result ? result.expiration_date : '';
+$(document).on('change', 'select.production-code', function () {
+    const match = $(this).find(':selected').text().match(/[A-Z]{2}\d{2}/i);
+    const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
+    $(this).closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
 });
 </script>
 @endsection
+
+

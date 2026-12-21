@@ -54,6 +54,9 @@
     </div>
 </div>
 
+@endsection
+
+@section('script')
 <script>
 let index = 0;
 const productOptions = `
@@ -103,7 +106,7 @@ function addDetailRow() {
         </div>
         <div class="col-md-6 mb-3">
             <label>Kode Produksi</label>
-            <input type="text" name="details[${index}][production_code]" class="form-control production-code" placeholder="Kode Batch/Produksi">
+            <select name="details[${index}][production_code]" class="form-control production-code"></select>
         </div>
         <div class="col-md-6">
             <label>Best Before</label>
@@ -335,6 +338,7 @@ function addDetailRow() {
 </div>
 `;
     container.insertAdjacentHTML('beforeend', html);
+    initCodeSelect($(`select[name="details[${index}][production_code]"]`));
     index++;
 }
 
@@ -450,24 +454,42 @@ function calculateExpirationDate(batchCode, expirationMonths) {
 }
 
 
-document.addEventListener('input', function (e) {
-    if (!e.target.classList.contains('production-code')) return;
+function initCodeSelect($el) {
+    $el.append(new Option('', '', true, true));
+    $el.select2({ tags: true, allowClear: true, width: '100%', placeholder: 'Pilih / ketik kode produksi' });
+}
 
-    const row = e.target.closest('.detail-row');
-    const bestBeforeInput = row.querySelector('.best-before');
+function loadCodes(index) {
+    const $product = $(`select[name="details[${index}][product_uuid]"]`);
+    const $code = $(`select[name="details[${index}][production_code]"]`);
+    const productUuid = $product.val();
 
-    // ambil QA01
-    const match = e.target.value.match(/([A-Z]{2}\d{2})/i);
-    if (!match) {
-        bestBeforeInput.value = '';
-        return;
-    }
+    $code.empty().append(new Option('', '')).val('').trigger('change.select2');
+    if (!productUuid) return;
 
-    const batchCode = match[1].toUpperCase();
-    const expirationMonths = 24;
+    $.get(@json(route('report_freez_packagings.prod_code_options')), {
+        product_uuid: productUuid,
+        date: $('input[name="date"]').val()
+    }, function (rows) {
+        if ($product.val() !== productUuid) return;
+        rows.forEach(r => $code.append(new Option(r.text, r.value, false, false)));
+    });
+}
 
-    const result = calculateExpirationDate(batchCode, expirationMonths);
-    bestBeforeInput.value = result ? result.expiration_date : '';
+const indexOf = el => el.name.match(/details\[(\d+)\]/)[1];
+
+$(document).on('change', 'select[name$="[product_uuid]"]', function () {
+    loadCodes(indexOf(this));
+});
+
+$('input[name="date"]').on('change', function () {
+    $('select[name$="[product_uuid]"]').each(function () { loadCodes(indexOf(this)); });
+});
+
+$(document).on('change', 'select.production-code', function () {
+    const match = $(this).find(':selected').text().match(/[A-Z]{2}\d{2}/i);
+    const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
+    $(this).closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
 });
 
 document.addEventListener('click', function(e) {

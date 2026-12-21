@@ -616,6 +616,8 @@ Route::middleware(['auth'])->group(function () {
             Route::post('/{id}/known', 'known')->name('known');
         });
 
+    Route::get('report_steamer_cookings/prod-code-options', [ReportSteamerCookingController::class, 'getProdCodeOptions'])
+    ->name('report_steamer_cookings.prod_code_options');
     Route::post('report_steamer_cookings/bulk-known', [ReportSteamerCookingController::class, 'bulkKnown'])->name('report_steamer_cookings.bulk-known');
     Route::post('report_steamer_cookings/bulk-approve', [ReportSteamerCookingController::class, 'bulkApprove'])->name('report_steamer_cookings.bulk-approve');
     Route::get('report_steamer_cookings/bulk-known-count', [ReportSteamerCookingController::class, 'bulkKnownCount'])->name('report_steamer_cookings.bulk-known-count');
@@ -931,6 +933,8 @@ Route::middleware(['auth'])->group(function () {
         ->name('report_boiling_tanks.audit');
     Route::get('report_boiling_tanks/copy-to-audit/{uuid}', [ReportBoilingTankController::class, 'copyToAudit'])
         ->name('report_boiling_tanks.copy-to-audit');
+    Route::get('report_boiling_tanks/prod-code-options', [ReportBoilingTankController::class, 'getProdCodeOptions'])
+    ->name('report_boiling_tanks.prod_code_options');
     Route::prefix('report-boiling-tank')
     ->name('report_boiling_tanks.')
     ->controller(ReportBoilingTankController::class)
@@ -1077,6 +1081,8 @@ Route::middleware(['auth'])->group(function () {
     ->name('report_md_products.template');
     Route::post('report_md_products/import', [ReportMdProductController::class, 'importExcel'])
     ->name('report_md_products.import');
+    Route::get('report_md_products/packaging-options', [ReportMdProductController::class, 'getPackagingOptions'])
+    ->name('report_md_products.packaging_options');
     Route::prefix('report-md-products')
         ->name('report_md_products.')
         ->controller(ReportMdProductController::class)
@@ -1179,6 +1185,8 @@ Route::middleware(['auth'])->group(function () {
     Route::get('report-fessman-cookings/export-pdf-bulk', [ReportFessmanCookingController::class, 'exportPdfBulk'])
     ->name('report_fessman_cookings.export_pdf_bulk');
 
+    Route::get('report_freez_packagings/prod-code-options', [ReportFreezPackagingController::class, 'getProdCodeOptions'])
+    ->name('report_freez_packagings.prod_code_options');
     Route::prefix('report-freez-packagings')
         ->name('report_freez_packagings.')
         ->controller(ReportFreezPackagingController::class)
@@ -1234,6 +1242,7 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/copy-to-audit/{uuid}', 'copyToAudit')->name('copy-to-audit');
         Route::post('/auto-audit/{uuid}', 'autoNormalizeAudit')->name('auto-audit');
         Route::post('/bulk-auto-audit', 'bulkAutoNormalizeAudit')->name('bulk-auto-audit');
+        Route::get('/prod-code-options', 'getProdCodeOptions')->name('prod-code-options');
         Route::get('/{uuid}/edit', 'edit')->name('edit');
         Route::put('/{uuid}', 'update')->name('update');
         Route::delete('/{uuid}', 'destroy')->name('destroy');
@@ -1287,6 +1296,8 @@ Route::middleware(['auth'])->group(function () {
     ->name('report_tofu_verifs.template');
     Route::post('report_tofu_verifs/import', [ReportTofuVerifController::class, 'importExcel'])
         ->name('report_tofu_verifs.import');
+    Route::get('report_tofu_verifs/prod-code-options', [ReportTofuVerifController::class, 'getProdCodeOptions'])
+    ->name('report_tofu_verifs.prod_code_options');
     Route::prefix('report-tofu-verifs')
         ->name('report_tofu_verifs.')
         ->controller(ReportTofuVerifController::class)
@@ -1338,6 +1349,7 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/copy-to-audit/{uuid}', 'copyToAudit')->name('copy-to-audit');
             Route::post('/auto-audit/{uuid}', 'autoNormalizeAudit')->name('auto-audit');
             Route::post('/bulk-auto-audit', 'bulkAutoNormalizeAudit')->name('bulk-auto-audit');
+            Route::get('/prod-code-options', 'getProdCodeOptions')->name('getProdCodeOptions');
             Route::delete('/{uuid}', 'destroy')->name('destroy');
             Route::get('/{uuid}/add-detail', 'addDetailForm')->name('add-detail');
             Route::post('/{uuid}/add-detail', 'storeDetail')->name('store-detail');
@@ -1356,6 +1368,8 @@ Route::middleware(['auth'])->group(function () {
     Route::get('report-weight-stuffers/export-pdf-bulk', [ReportWeightStufferController::class, 'exportPdfBulk'])
         ->name('report-weight-stuffers.export_pdf_bulk');
 
+    Route::get('report_packaging_verifs/boiling-code-options', [ReportPackagingVerifController::class, 'getBoilingCodeOptions'])
+    ->name('report_packaging_verifs.boiling_code_options');
     Route::prefix('report-packaging-verifs')
         ->name('report_packaging_verifs.')
         ->controller(ReportPackagingVerifController::class)
@@ -1368,6 +1382,7 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/copy-to-audit/{uuid}', 'copyToAudit')->name('copy-to-audit');
             Route::post('/auto-audit/{uuid}', 'autoNormalizeAudit')->name('auto-audit');
             Route::post('/bulk-auto-audit', 'bulkAutoNormalizeAudit')->name('bulk-auto-audit');
+            Route::get('/gramase-options', 'getGramaseOptions')->name('getGramaseOptions');
             Route::delete('/{uuid}', 'destroy')->name('destroy');
             Route::get('/{uuid}/add-detail', 'addDetailForm')->name('add-detail');
             Route::post('/{uuid}/add-detail', 'storeDetail')->name('store-detail');

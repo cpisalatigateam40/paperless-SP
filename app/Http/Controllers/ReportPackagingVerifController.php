@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\ReportPackagingVerif;
 use App\Models\DetailPackagingVerif;
+use App\Models\DetailBoilingTank;
+use App\Models\DetailSmokeHouse;
 use App\Models\Area;
 use App\Models\ChecklistPackagingDetail;
 use Illuminate\Support\Str;
@@ -20,10 +22,13 @@ use App\Traits\HasBulkPdfExport;
 use Illuminate\Support\Facades\Storage;
 use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
+use Illuminate\Validation\ValidationException;
+use App\Http\Controllers\Concerns\GuardsLinkedSources;
+use Illuminate\Support\Facades\DB;
 
 class ReportPackagingVerifController extends Controller
 {
-    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController;
+    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController, GuardsLinkedSources;
 
     protected function auditModel(): string { return ReportPackagingVerif::class; }
     protected function auditRoutePrefix(): string { return 'report_packaging_verifs'; }
@@ -235,6 +240,21 @@ class ReportPackagingVerifController extends Controller
         ? session('shift_number') . '-' . session('shift_group')
         : ($request->shift ?? 'NON-SHIFT');
 
+        $resolved = [];
+        foreach ($request->details as $index => $detail) {
+            $raw = trim((string) ($detail['gramase'] ?? ''));
+            $g   = $this->resolveGramase($raw, $detail['product_uuid'] ?? null);
+
+            // diisi tapi tidak valid (produk tidak cocok / bukan angka) -> tolak
+            if ($raw !== '' && $g['gramase'] === null) {
+                throw ValidationException::withMessages([
+                    'details' => 'Gramase tidak valid / tidak sesuai dengan produk.',
+                ]);
+            }
+
+            $resolved[$index] = $g;
+        }
+
         $report = ReportPackagingVerif::create([
             'uuid' => Str::uuid(),
             'area_uuid' => Auth::user()->area_uuid,
@@ -298,7 +318,9 @@ class ReportPackagingVerifController extends Controller
                 'upload_ed' => $uploadEd,
                 'upload_md_multi' => !empty($uploadMdMulti) ? json_encode($uploadMdMulti) : null,
                 'time' => $detail['time'],
-                'gramase' => $detail['gramase'] ?? null,
+                'gramase'     => $resolved[$index]['gramase'],
+                'source_type' => $resolved[$index]['source_type'],
+                'source_uuid' => $resolved[$index]['source_uuid'],
             ]);
 
             $checklistData = [
@@ -382,6 +404,102 @@ class ReportPackagingVerifController extends Controller
         return redirect()->route('report_packaging_verifs.index')->with('success', 'Laporan berhasil disimpan.');
     }
 
+    private const GRAMASE_LOOKBACK_DAYS = 1;
+
+    public function getGramaseOptions(Request $request)
+    {
+        $productName = Product::where('uuid', $request->product_uuid)->value('product_name');
+        if (!$productName) {
+            return response()->json([]);
+        }
+
+        $to   = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
+        $from = $to->copy()->subDays(self::GRAMASE_LOOKBACK_DAYS);
+
+        // QM 09
+        $smoke = DetailSmokeHouse::with('report:uuid,date')
+            ->whereHas('product', fn ($q) => $q->where('product_name', $productName))
+            ->whereNotNull('gramase')
+            ->whereHas('report', fn ($q) => $q->where('is_audit', false)
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get()
+            ->map(fn ($d) => [
+                'date'  => Carbon::parse($d->report->date)->toDateString(),
+                'key'   => (float) $d->gramase . '|' . mb_strtoupper(trim((string) $d->production_code)),
+                'value' => 'smoke_house:' . $d->uuid,
+                'text'  => (float) $d->gramase . ' gr — ' . $d->production_code,
+            ]);
+
+        return response()->json(
+            $smoke->concat($this->boilingOptions($productName, $from, $to))
+                ->sortByDesc('date')
+                ->unique('key')
+                ->map(fn ($o) => ['value' => $o['value'], 'text' => $o['text']])
+                ->values()
+        );
+    }
+
+    // QM 11: hanya laporan selesai dan bukan audit
+    private function boilingOptions(string $productName, Carbon $from, Carbon $to)
+    {
+        return DetailBoilingTank::with('report:uuid,date,gramasi')
+            ->whereNotNull('kode_produksi')->where('kode_produksi', '!=', '')
+            ->whereHas('report', fn ($q) => $q->where('is_audit', false)
+                ->where('status', 'selesai')
+                ->whereNotNull('gramasi')
+                ->whereHas('product', fn ($p) => $p->where('product_name', $productName))
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get()
+            ->map(fn ($d) => [
+                'date'  => Carbon::parse($d->report->date)->toDateString(),
+                'key'   => (float) $d->report->gramasi . '|' . mb_strtoupper(trim((string) $d->kode_produksi)),
+                'value' => 'boiling_tank:' . $d->uuid,
+                'text'  => (float) $d->report->gramasi . ' gr — ' . $d->kode_produksi,
+            ]);
+    }
+
+    private function resolveGramase(?string $raw, ?string $productUuid): array
+    {
+        $none = ['gramase' => null, 'source_type' => null, 'source_uuid' => null];
+        $raw  = trim((string) $raw);
+
+        if ($raw === '') return $none;
+
+        $name = fn ($v) => mb_strtolower(trim((string) $v));
+
+        // prefix => [model, relasi ke produk, kolom gramase di sumber]
+        $sources = [
+            'smoke_house'  => [DetailSmokeHouse::class,  'product',        fn ($s) => $s->gramase],
+            'boiling_tank' => [DetailBoilingTank::class, 'report.product', fn ($s) => (float) $s->report->gramasi],
+        ];
+
+        foreach ($sources as $type => [$model, $productRelation, $gramaseOf]) {
+            $prefix = $type . ':';
+
+            if (!str_starts_with($raw, $prefix)) continue;
+
+            $src = $model::with($productRelation)
+                ->where('uuid', substr($raw, strlen($prefix)))
+                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                ->first();
+
+            $srcProduct = $type === 'smoke_house'
+                ? $src?->product?->product_name
+                : $src?->report?->product?->product_name;
+
+            $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
+
+            return ($src && $name($srcProduct) === $name($rowProduct))
+                ? ['gramase' => $gramaseOf($src), 'source_type' => $type, 'source_uuid' => $src->uuid]
+                : $none;
+        }
+
+        // ketik manual: harus angka
+        return is_numeric($raw)
+            ? ['gramase' => $raw, 'source_type' => null, 'source_uuid' => null]
+            : $none;
+    }
+
 
     // public function destroy($uuid)
     // {
@@ -394,6 +512,15 @@ class ReportPackagingVerifController extends Controller
     public function destroy($uuid)
     {
         $report = ReportPackagingVerif::with('details')->where('uuid', $uuid)->firstOrFail();
+
+        // TODO: aktifkan setelah QM 15 terlink
+        try {
+            if (!$report->is_audit) {
+                $this->abortIfUsedInMetalDetector($report->details->pluck('uuid')->all());
+            }
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
 
         foreach ($report->details as $detail) {
 
@@ -487,6 +614,21 @@ class ReportPackagingVerifController extends Controller
                 }
             }
 
+            $resolved = [];
+            foreach ($request->details as $index => $detail) {
+                $raw = trim((string) ($detail['gramase'] ?? ''));
+                $g   = $this->resolveGramase($raw, $detail['product_uuid'] ?? null);
+
+                // diisi tapi tidak valid (produk tidak cocok / bukan angka) -> tolak
+                if ($raw !== '' && $g['gramase'] === null) {
+                    throw ValidationException::withMessages([
+                        'details' => 'Gramase tidak valid / tidak sesuai dengan produk.',
+                    ]);
+                }
+
+                $resolved[$index] = $g;
+            }
+
             $detailModel = DetailPackagingVerif::create([
                 'uuid' => Str::uuid(),
                 'report_uuid' => $report->uuid,
@@ -497,7 +639,9 @@ class ReportPackagingVerifController extends Controller
                 'upload_ed' => $uploadEd,
                 'upload_md_multi' => $uploadMdMulti ? json_encode(array_values($uploadMdMulti)) : null,
                 'time' => $detail['time'],
-                'gramase' => $detail['gramase'] ?? null,
+                'gramase'     => $resolved[$index]['gramase'],
+                'source_type' => $resolved[$index]['source_type'],
+                'source_uuid' => $resolved[$index]['source_uuid'],
                 'production_code' => $detail['production_code'],
             ]);
 
@@ -655,120 +799,274 @@ class ReportPackagingVerifController extends Controller
         return view('report_packaging_verifs.edit', compact('report','details','products','areas','sections'));
     }
 
+    // public function update(Request $request, $uuid)
+    // {
+    //     $report = ReportPackagingVerif::where('uuid', $uuid)->firstOrFail();
+
+    //     $report->update([
+    //         'section_uuid' => $request->section_uuid,
+    //         'date' => $request->date,
+    //         'shift' => $request->shift,
+    //         'updated_by' => Auth::user()->name,
+    //     ]);
+
+    //     // Hapus detail lama
+    //     DetailPackagingVerif::where('report_uuid', $report->uuid)->delete();
+
+    //     // Simpan ulang semua detail baru
+    //     foreach ($request->details as $index => $detail) {
+    //         $uploadMd = null;
+    //         $uploadQr = null;
+    //         $uploadEd = null;
+    //         $uploadMdMulti = [];
+
+    //         // Upload file jika ada file baru
+    //         if (isset($detail['upload_md']) && $detail['upload_md'] instanceof \Illuminate\Http\UploadedFile) {
+    //             $file = $detail['upload_md'];
+    //             $filename = time() . '_md_' . $index . '_' . $file->getClientOriginalName();
+    //             $uploadMd = $file->storeAs('upload_packaging', $filename, 'public');
+    //         } elseif (!empty($detail['old_upload_md'])) {
+    //             $uploadMd = $detail['old_upload_md'];
+    //         }
+
+    //         if (isset($detail['upload_qr']) && $detail['upload_qr'] instanceof \Illuminate\Http\UploadedFile) {
+    //             $file = $detail['upload_qr'];
+    //             $filename = time() . '_qr_' . $index . '_' . $file->getClientOriginalName();
+    //             $uploadQr = $file->storeAs('upload_packaging', $filename, 'public');
+    //         } elseif (!empty($detail['old_upload_qr'])) {
+    //             $uploadQr = $detail['old_upload_qr'];
+    //         }
+
+    //         if (isset($detail['upload_ed']) && $detail['upload_ed'] instanceof \Illuminate\Http\UploadedFile) {
+    //             $file = $detail['upload_ed'];
+    //             $filename = time() . '_ed_' . $index . '_' . $file->getClientOriginalName();
+    //             $uploadEd = $file->storeAs('upload_packaging', $filename, 'public');
+    //         } elseif (!empty($detail['old_upload_ed'])) {
+    //             $uploadEd = $detail['old_upload_ed'];
+    //         }
+
+    //         if (!empty($detail['upload_md_multi'])) {
+    //             foreach ($detail['upload_md_multi'] as $fileMulti) {
+    //                 if ($fileMulti instanceof \Illuminate\Http\UploadedFile) {
+    //                     $filename = time() . '_md_multi_' . $index . '_' . $fileMulti->getClientOriginalName();
+    //                     $uploadMdMulti[] = $fileMulti->storeAs('upload_packaging', $filename, 'public');
+    //                 }
+    //             }
+    //         }
+
+    //         // Pertahankan file lama yang tidak diganti
+    //         if (!empty($detail['old_upload_md_multi']) && is_array($detail['old_upload_md_multi'])) {
+    //             foreach ($detail['old_upload_md_multi'] as $oldPath) {
+    //                 if (!empty($oldPath)) {
+    //                     $uploadMdMulti[] = $oldPath;
+    //                 }
+    //             }
+    //         }
+
+    //         $detailModel = DetailPackagingVerif::create([
+    //             'uuid' => Str::uuid(),
+    //             'report_uuid' => $report->uuid,
+    //             'product_uuid' => $detail['product_uuid'],
+    //             'time' => $detail['time'],
+    //             'upload_md' => $uploadMd,
+    //             'upload_qr' => $uploadQr,
+    //             'upload_ed' => $uploadEd,
+    //             'upload_md_multi' => !empty($uploadMdMulti) ? json_encode($uploadMdMulti) : null,
+    //             'time' => $detail['time'],
+    //             'gramase' => $detail['gramase'] ?? null,
+    //             'production_code' => $detail['production_code'],
+
+    //         ]);
+
+    //         // checklist seperti store()
+    //         $checklistData = $detail['checklist'];
+    //         $checklistData['uuid'] = Str::uuid();
+    //         $checklistData['detail_uuid'] = $detailModel->uuid;
+
+    //         // Mapping khusus radio
+    //         $inCutting = $checklistData['in_cutting'] ?? null;
+    //         for ($i = 1; $i <= 5; $i++) {
+    //             $checklistData['in_cutting_manual_' . $i] = ($i == 1 && $inCutting == 'Manual') ? 'OK' : null;
+    //             $checklistData['in_cutting_machine_' . $i] = ($i == 1 && $inCutting == 'Mesin') ? 'OK' : null;
+    //         }
+
+    //         $packaging = $checklistData['packaging'] ?? null;
+    //         for ($i = 1; $i <= 5; $i++) {
+    //             $checklistData['packaging_thermoformer_' . $i] = ($i == 1 && $packaging == 'Thermoformer') ? 'OK' : null;
+    //             $checklistData['packaging_manual_' . $i] = ($i == 1 && $packaging == 'Manual') ? 'OK' : null;
+    //         }
+
+    //         // Tambahkan ini — handle content_per_pack_json
+    //         $contentPerPack = array_values(array_filter(
+    //             $checklistData['content_per_pack_json'] ?? [],
+    //             fn($v) => $v !== null && $v !== ''
+    //         ));
+    //         $checklistData['content_per_pack_json'] = !empty($contentPerPack)
+    //             ? json_encode($contentPerPack)
+    //             : null;
+
+    //         ChecklistPackagingDetail::create($checklistData);
+    //     }
+
+    //     return redirect()
+    //     ->route($report->is_audit ? 'report_packaging_verifs.audit' : 'report_packaging_verifs.index')
+    //     ->with('success', $report->is_audit
+    //         ? 'Data audit berhasil diperbarui.'
+    //         : 'Data berhasil diperbarui.');
+    // }
+
     public function update(Request $request, $uuid)
     {
-        $report = ReportPackagingVerif::where('uuid', $uuid)->firstOrFail();
+        $report = ReportPackagingVerif::with('details')->where('uuid', $uuid)->firstOrFail();
 
-        $report->update([
-            'section_uuid' => $request->section_uuid,
-            'date' => $request->date,
-            'shift' => $request->shift,
-            'updated_by' => Auth::user()->name,
-        ]);
-
-        // Hapus detail lama
-        DetailPackagingVerif::where('report_uuid', $report->uuid)->delete();
-
-        // Simpan ulang semua detail baru
-        foreach ($request->details as $index => $detail) {
-            $uploadMd = null;
-            $uploadQr = null;
-            $uploadEd = null;
-            $uploadMdMulti = [];
-
-            // Upload file jika ada file baru
-            if (isset($detail['upload_md']) && $detail['upload_md'] instanceof \Illuminate\Http\UploadedFile) {
-                $file = $detail['upload_md'];
-                $filename = time() . '_md_' . $index . '_' . $file->getClientOriginalName();
-                $uploadMd = $file->storeAs('upload_packaging', $filename, 'public');
-            } elseif (!empty($detail['old_upload_md'])) {
-                $uploadMd = $detail['old_upload_md'];
-            }
-
-            if (isset($detail['upload_qr']) && $detail['upload_qr'] instanceof \Illuminate\Http\UploadedFile) {
-                $file = $detail['upload_qr'];
-                $filename = time() . '_qr_' . $index . '_' . $file->getClientOriginalName();
-                $uploadQr = $file->storeAs('upload_packaging', $filename, 'public');
-            } elseif (!empty($detail['old_upload_qr'])) {
-                $uploadQr = $detail['old_upload_qr'];
-            }
-
-            if (isset($detail['upload_ed']) && $detail['upload_ed'] instanceof \Illuminate\Http\UploadedFile) {
-                $file = $detail['upload_ed'];
-                $filename = time() . '_ed_' . $index . '_' . $file->getClientOriginalName();
-                $uploadEd = $file->storeAs('upload_packaging', $filename, 'public');
-            } elseif (!empty($detail['old_upload_ed'])) {
-                $uploadEd = $detail['old_upload_ed'];
-            }
-
-            if (!empty($detail['upload_md_multi'])) {
-                foreach ($detail['upload_md_multi'] as $fileMulti) {
-                    if ($fileMulti instanceof \Illuminate\Http\UploadedFile) {
-                        $filename = time() . '_md_multi_' . $index . '_' . $fileMulti->getClientOriginalName();
-                        $uploadMdMulti[] = $fileMulti->storeAs('upload_packaging', $filename, 'public');
-                    }
-                }
-            }
-
-            // Pertahankan file lama yang tidak diganti
-            if (!empty($detail['old_upload_md_multi']) && is_array($detail['old_upload_md_multi'])) {
-                foreach ($detail['old_upload_md_multi'] as $oldPath) {
-                    if (!empty($oldPath)) {
-                        $uploadMdMulti[] = $oldPath;
-                    }
-                }
-            }
-
-            $detailModel = DetailPackagingVerif::create([
-                'uuid' => Str::uuid(),
-                'report_uuid' => $report->uuid,
-                'product_uuid' => $detail['product_uuid'],
-                'time' => $detail['time'],
-                'upload_md' => $uploadMd,
-                'upload_qr' => $uploadQr,
-                'upload_ed' => $uploadEd,
-                'upload_md_multi' => !empty($uploadMdMulti) ? json_encode($uploadMdMulti) : null,
-                'time' => $detail['time'],
-                'gramase' => $detail['gramase'] ?? null,
-                'production_code' => $detail['production_code'],
-
+        $details = $request->input('details', []);
+        if (empty($details)) {
+            throw ValidationException::withMessages([
+                'details' => 'Minimal harus ada satu detail.',
             ]);
-
-            // checklist seperti store()
-            $checklistData = $detail['checklist'];
-            $checklistData['uuid'] = Str::uuid();
-            $checklistData['detail_uuid'] = $detailModel->uuid;
-
-            // Mapping khusus radio
-            $inCutting = $checklistData['in_cutting'] ?? null;
-            for ($i = 1; $i <= 5; $i++) {
-                $checklistData['in_cutting_manual_' . $i] = ($i == 1 && $inCutting == 'Manual') ? 'OK' : null;
-                $checklistData['in_cutting_machine_' . $i] = ($i == 1 && $inCutting == 'Mesin') ? 'OK' : null;
-            }
-
-            $packaging = $checklistData['packaging'] ?? null;
-            for ($i = 1; $i <= 5; $i++) {
-                $checklistData['packaging_thermoformer_' . $i] = ($i == 1 && $packaging == 'Thermoformer') ? 'OK' : null;
-                $checklistData['packaging_manual_' . $i] = ($i == 1 && $packaging == 'Manual') ? 'OK' : null;
-            }
-
-            // Tambahkan ini — handle content_per_pack_json
-            $contentPerPack = array_values(array_filter(
-                $checklistData['content_per_pack_json'] ?? [],
-                fn($v) => $v !== null && $v !== ''
-            ));
-            $checklistData['content_per_pack_json'] = !empty($contentPerPack)
-                ? json_encode($contentPerPack)
-                : null;
-
-            ChecklistPackagingDetail::create($checklistData);
         }
 
+        $oldUuids  = $report->details->pluck('uuid')->all();
+        $keptUuids = collect($details)->pluck('uuid')->filter()->intersect($oldUuids)->values()->all();
+
+        // TODO: aktifkan setelah QM 15 terlink
+        if (!$report->is_audit) {
+            $this->abortIfUsedInMetalDetector(array_values(array_diff($oldUuids, $keptUuids)));
+        }
+
+        // Resolve gramase dulu, sebelum menyentuh data apa pun
+        $resolved = [];
+        foreach ($details as $index => $detail) {
+            $raw = trim((string) ($detail['gramase'] ?? ''));
+            $g   = $this->resolveGramase($raw, $detail['product_uuid'] ?? null);
+
+            // diisi tapi tidak valid (produk tidak cocok / bukan angka) -> tolak
+            if ($raw !== '' && $g['gramase'] === null) {
+                throw ValidationException::withMessages([
+                    'details' => 'Gramase tidak valid / tidak sesuai dengan produk.',
+                ]);
+            }
+
+            $resolved[$index] = $g;
+        }
+
+        DB::transaction(function () use ($request, $report, $details, $oldUuids, $resolved) {
+
+            $report->update([
+                'section_uuid' => $request->section_uuid,
+                'date'         => $request->date,
+                'shift'        => $request->shift,
+                'updated_by'   => Auth::user()->name,
+            ]);
+
+            // Checklist dihapus eksplisit karena uuid detail akan dipakai ulang
+            ChecklistPackagingDetail::whereIn('detail_uuid', $oldUuids)->delete();
+            DetailPackagingVerif::where('report_uuid', $report->uuid)->delete();
+
+            // Simpan ulang semua detail
+            foreach ($details as $index => $detail) {
+                $uploadMd = null;
+                $uploadQr = null;
+                $uploadEd = null;
+                $uploadMdMulti = [];
+
+                // Upload file jika ada file baru
+                if (isset($detail['upload_md']) && $detail['upload_md'] instanceof \Illuminate\Http\UploadedFile) {
+                    $file = $detail['upload_md'];
+                    $filename = time() . '_md_' . $index . '_' . $file->getClientOriginalName();
+                    $uploadMd = $file->storeAs('upload_packaging', $filename, 'public');
+                } elseif (!empty($detail['old_upload_md'])) {
+                    $uploadMd = $detail['old_upload_md'];
+                }
+
+                if (isset($detail['upload_qr']) && $detail['upload_qr'] instanceof \Illuminate\Http\UploadedFile) {
+                    $file = $detail['upload_qr'];
+                    $filename = time() . '_qr_' . $index . '_' . $file->getClientOriginalName();
+                    $uploadQr = $file->storeAs('upload_packaging', $filename, 'public');
+                } elseif (!empty($detail['old_upload_qr'])) {
+                    $uploadQr = $detail['old_upload_qr'];
+                }
+
+                if (isset($detail['upload_ed']) && $detail['upload_ed'] instanceof \Illuminate\Http\UploadedFile) {
+                    $file = $detail['upload_ed'];
+                    $filename = time() . '_ed_' . $index . '_' . $file->getClientOriginalName();
+                    $uploadEd = $file->storeAs('upload_packaging', $filename, 'public');
+                } elseif (!empty($detail['old_upload_ed'])) {
+                    $uploadEd = $detail['old_upload_ed'];
+                }
+
+                if (!empty($detail['upload_md_multi'])) {
+                    foreach ($detail['upload_md_multi'] as $fileMulti) {
+                        if ($fileMulti instanceof \Illuminate\Http\UploadedFile) {
+                            $filename = time() . '_md_multi_' . $index . '_' . $fileMulti->getClientOriginalName();
+                            $uploadMdMulti[] = $fileMulti->storeAs('upload_packaging', $filename, 'public');
+                        }
+                    }
+                }
+
+                // Pertahankan file lama yang tidak diganti
+                if (!empty($detail['old_upload_md_multi']) && is_array($detail['old_upload_md_multi'])) {
+                    foreach ($detail['old_upload_md_multi'] as $oldPath) {
+                        if (!empty($oldPath)) {
+                            $uploadMdMulti[] = $oldPath;
+                        }
+                    }
+                }
+
+                $detailModel = DetailPackagingVerif::create([
+                    // uuid lama dipertahankan supaya link dari form berikutnya tidak putus
+                    'uuid' => in_array($detail['uuid'] ?? null, $oldUuids, true)
+                        ? $detail['uuid']
+                        : (string) Str::uuid(),
+                    'report_uuid'     => $report->uuid,
+                    'product_uuid'    => $detail['product_uuid'],
+                    'time'            => $detail['time'],
+                    'production_code' => $detail['production_code'],
+                    'gramase'         => $resolved[$index]['gramase'],
+                    'source_type'     => $resolved[$index]['source_type'],
+                    'source_uuid'     => $resolved[$index]['source_uuid'],
+                    'upload_md'       => $uploadMd,
+                    'upload_qr'       => $uploadQr,
+                    'upload_ed'       => $uploadEd,
+                    'upload_md_multi' => !empty($uploadMdMulti) ? json_encode($uploadMdMulti) : null,
+                ]);
+
+                // checklist seperti store()
+                $checklistData = $detail['checklist'];
+                $checklistData['uuid'] = Str::uuid();
+                $checklistData['detail_uuid'] = $detailModel->uuid;
+
+                // Mapping khusus radio
+                $inCutting = $checklistData['in_cutting'] ?? null;
+                for ($i = 1; $i <= 5; $i++) {
+                    $checklistData['in_cutting_manual_' . $i]  = ($i == 1 && $inCutting == 'Manual') ? 'OK' : null;
+                    $checklistData['in_cutting_machine_' . $i] = ($i == 1 && $inCutting == 'Mesin') ? 'OK' : null;
+                }
+
+                $packaging = $checklistData['packaging'] ?? null;
+                for ($i = 1; $i <= 5; $i++) {
+                    $checklistData['packaging_thermoformer_' . $i] = ($i == 1 && $packaging == 'Thermoformer') ? 'OK' : null;
+                    $checklistData['packaging_manual_' . $i]       = ($i == 1 && $packaging == 'Manual') ? 'OK' : null;
+                }
+
+                // handle content_per_pack_json
+                $contentPerPack = array_values(array_filter(
+                    $checklistData['content_per_pack_json'] ?? [],
+                    fn ($v) => $v !== null && $v !== ''
+                ));
+                $checklistData['content_per_pack_json'] = !empty($contentPerPack)
+                    ? json_encode($contentPerPack)
+                    : null;
+
+                ChecklistPackagingDetail::create($checklistData);
+            }
+        });
+
         return redirect()
-        ->route($report->is_audit ? 'report_packaging_verifs.audit' : 'report_packaging_verifs.index')
-        ->with('success', $report->is_audit
-            ? 'Data audit berhasil diperbarui.'
-            : 'Data berhasil diperbarui.');
+            ->route($report->is_audit ? 'report_packaging_verifs.audit' : 'report_packaging_verifs.index')
+            ->with('success', $report->is_audit
+                ? 'Data audit berhasil diperbarui.'
+                : 'Data berhasil diperbarui.');
     }
 
     public function exportExcel(Request $request)

@@ -62,7 +62,7 @@ trait HasSortableReport
 
         // tie-breaker: baris dengan nilai sort sama selalu berurutan konsisten
         $table = $query->getModel()->getTable();
-        $query->orderBy("{$table}.id", 'desc');
+        $query->orderBy($query->getModel()->getQualifiedKeyName(), 'desc');
 
         return $query;
     }

@@ -33,6 +33,8 @@ class DetailWeightStuffer extends Model implements Auditable
         'fla_status',
         'fla_corrective_action',
         'fla_notes',
+
+        'source_type', 'source_uuid'
     ];
 
     protected $auditEvents = [
@@ -87,5 +89,17 @@ class DetailWeightStuffer extends Model implements Auditable
     public function documentations()
     {
         return $this->hasMany(WeightStufferDocumentation::class, 'detail_id');
+    }
+
+    public function source()
+    {
+        return $this->morphTo('source', 'source_type', 'source_uuid', 'uuid');
+    }
+
+    public function scopeUsingSource($query, string $type, array $uuids)
+    {
+        return $query->where('source_type', $type)
+            ->whereIn('source_uuid', $uuids)
+            ->whereHas('report', fn ($r) => $r->where('is_audit', false));
     }
 }

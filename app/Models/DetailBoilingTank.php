@@ -22,6 +22,7 @@ class DetailBoilingTank extends Model
         'sensori_aroma',
         'sensori_rasa',
         'sensori_tekstur',
+        'source_type', 'source_uuid',
     ];
 
     protected static function boot()
@@ -49,5 +50,17 @@ class DetailBoilingTank extends Model
     {
         return $this->hasMany(BoilingTankCheck::class, 'detail_uuid', 'uuid')
             ->orderBy('check_index');
+    }
+
+    public function source()
+    {
+        return $this->morphTo('source', 'source_type', 'source_uuid', 'uuid');
+    }
+
+    public function scopeUsingSource($query, string $type, array $uuids)
+    {
+        return $query->where('source_type', $type)
+            ->whereIn('source_uuid', $uuids)
+            ->whereHas('report', fn ($r) => $r->where('is_audit', false));
     }
 }

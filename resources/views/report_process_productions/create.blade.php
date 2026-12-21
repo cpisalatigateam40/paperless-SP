@@ -336,6 +336,44 @@ function initActualWeightListeners() {
     });
 }
 
+function loadProdCodeOptions() {
+    const selects = document.querySelectorAll('.prod-code-select:not([data-ready])');
+    if (!selects.length) return;
+
+    const params = new URLSearchParams();
+    selects.forEach(s => params.append('material_uuids[]', s.dataset.material));
+    selects.forEach(s => params.append('names[' + s.dataset.material + ']', s.dataset.name || ''));   // <-- baru
+    params.append('date', document.querySelector('input[name="date"]').value);
+
+    fetch(@json(route('report_process_productions.getProdCodeOptions')) + '?' + params)
+        .then(r => {
+            if (!r.ok) throw new Error('prod-code-options HTTP ' + r.status);
+            return r.json();
+        })
+        .then(map => {
+            console.log('prod-code-options:', map);
+            selects.forEach(sel => {
+                (map[sel.dataset.material] || []).forEach(o => sel.add(new Option(o.text, o.value)));
+
+                const saved = sel.dataset.selected;
+                if (saved) {
+                    if (![...sel.options].some(o => o.value === saved)) {
+                        sel.add(new Option(sel.dataset.selectedText || saved, saved));
+                    }
+                    sel.value = saved;
+                }
+
+                $(sel).select2({ tags: true, width: '100%', placeholder: 'Kode Produksi', allowClear: true });
+sel.dataset.ready = '1';
+            });
+        })
+        .catch(err => console.error(err));
+}
+
+function esc(s) {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
 document.getElementById('product-select').addEventListener('change', function() {
     const productUuid = this.value;
     const formulaSelect = document.getElementById('formula-select');
@@ -401,7 +439,8 @@ document.getElementById('formula-select').addEventListener('change', function() 
                     </div>
                     <div class="col-md-4 mb-3">
                         <select name="prod_code[${fm.uuid}]" class="form-control prod-code-select"
-                                data-material="${fm.raw_material_uuid}">
+                                data-material="${fm.raw_material_uuid}"
+                                data-name="${esc(fm.raw_material?.material_name)}">
                             <option></option>
                         </select>
                     </div>
@@ -444,7 +483,8 @@ document.getElementById('formula-select').addEventListener('change', function() 
                     </div>
                     <div class="col-md-4 mb-3">
                         <select name="prod_code[${fm.uuid}]" class="form-control prod-code-select"
-                                data-material="${fm.premix_uuid}">
+                                data-material="${fm.premix_uuid}"
+                                data-name="${esc(fm.premix?.name)}">
                             <option></option>
                         </select>
                     </div>
@@ -463,34 +503,7 @@ document.getElementById('formula-select').addEventListener('change', function() 
 
 
             initActualWeightListeners();
-
-            function loadProdCodeOptions() {
-                const selects = document.querySelectorAll('.prod-code-select');
-                if (!selects.length) return;
-
-                const params = new URLSearchParams();
-                selects.forEach(s => params.append('material_uuids[]', s.dataset.material));
-                params.append('date', document.querySelector('input[name="date"]').value);
-
-                fetch(@json(route('report_process_productions.getProdCodeOptions')) + '?' + params)
-                    .then(r => r.json())
-                    .then(map => {
-                        selects.forEach(sel => {
-                            (map[sel.dataset.material] || []).forEach(o => sel.add(new Option(o.text, o.value)));
-
-                            // mode edit: pertahankan nilai tersimpan walau tidak ada di hasil lookup
-                            const saved = sel.dataset.selected;
-                            if (saved) {
-                                if (![...sel.options].some(o => o.value === saved)) {
-                                    sel.add(new Option(sel.dataset.selectedText || saved, saved));
-                                }
-                                sel.value = saved;
-                            }
-
-                            $(sel).select2({ tags: true, width: '100%', placeholder: 'Kode Produksi', allowClear: true });
-                        });
-                    });
-            }
+            loadProdCodeOptions();
         });
 });
 
