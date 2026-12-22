@@ -180,7 +180,22 @@
                         @foreach($batch->details as $dIndex => $detail)
                             <tr class="detail-row" data-detail-index="{{ $dIndex }}">
                                 <input type="hidden" name="batches[{{ $bIndex }}][details][{{ $dIndex }}][uuid]" value="{{ $detail->uuid }}">
-                                <td><input type="text" name="batches[{{ $bIndex }}][details][{{ $dIndex }}][production_code]" class="form-control form-control-sm" value="{{ $detail->production_code }}"></td>
+                                @php
+                                    $src = $detail->source;
+                                    $srcAudit = $src
+                                        ? ($detail->source_type === 'siomay' ? $src->is_audit : $src->report?->is_audit)
+                                        : true;
+                                    $linked = in_array($detail->source_type, ['process_prod', 'siomay'], true) && $src && !$srcAudit;
+                                    $codeValue = $linked ? $detail->source_type . ':' . $detail->source_uuid : $detail->production_code;
+                                @endphp
+                                <td>
+                                    <select name="batches[{{ $bIndex }}][details][{{ $dIndex }}][production_code]" class="form-control form-control-sm detail-kode-produksi">
+                                        <option value=""></option>
+                                        @if ($detail->production_code)
+                                            <option value="{{ $codeValue }}" selected>{{ $detail->production_code }}</option>
+                                        @endif
+                                    </select>
+                                </td>
                                 <td><input type="time" name="batches[{{ $bIndex }}][details][{{ $dIndex }}][start_process]" class="form-control form-control-sm" value="{{ $detail->start_process }}"></td>
                                 <td><input type="time" name="batches[{{ $bIndex }}][details][{{ $dIndex }}][end_process]" class="form-control form-control-sm" value="{{ $detail->end_process }}"></td>
                                 <td><input type="number" name="batches[{{ $bIndex }}][details][{{ $dIndex }}][setup_time]" class="form-control form-control-sm setup-time-input" value="{{ $detail->setup_time }}"></td>

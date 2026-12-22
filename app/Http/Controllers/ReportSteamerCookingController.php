@@ -8,6 +8,8 @@ use App\Models\SteamerCookingDetail;
 use App\Models\SteamerCookingCoreTemp;
 use App\Models\SteamerStandard;
 use App\Models\DetailProcessProd;
+use App\Models\DetailPackagingVerif;
+use App\Models\ReportSiomay;
 use App\Models\Product;
 use App\Models\Area;
 use Illuminate\Http\Request;
@@ -21,12 +23,14 @@ use App\Traits\HasBulkPdfExport;
 use Carbon\Carbon;
 use App\Exports\SteamerCookingExport;
 use Maatwebsite\Excel\Facades\Excel;
+use Illuminate\Validation\ValidationException;
 use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
+use App\Http\Controllers\Concerns\GuardsLinkedSources;
 
 class ReportSteamerCookingController extends Controller
 {
-    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController;
+    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController, GuardsLinkedSources;
 
     protected function auditModel(): string { return ReportSteamerCooking::class; }
     protected function auditRoutePrefix(): string { return 'report_steamer_cookings'; }
@@ -292,6 +296,7 @@ class ReportSteamerCookingController extends Controller
 
                 foreach ($batchData['details'] as $detailData) {
                     $src = $this->resolveProdCode($detailData['production_code'] ?? null, $validated['product_uuid']);
+                    
                     $detail = SteamerCookingDetail::create([
                         'uuid' => Str::uuid(),
                         'batch_uuid' => $batch->uuid,
@@ -336,7 +341,10 @@ class ReportSteamerCookingController extends Controller
             ->with('success', 'Report berhasil disimpan.');
     }
 
-    private const PROD_CODE_LOOKBACK_DAYS = 1; // hari ini + kemarin
+    private const PROD_CODE_LOOKBACK_DAYS = 1;
+
+    // bila kode yang sama ada di dua sumber: angka lebih besar menang
+    private const SOURCE_PRIORITY = ['process_prod' => 2, 'siomay' => 1];
 
     public function getProdCodeOptions(Request $request)
     {
@@ -348,41 +356,75 @@ class ReportSteamerCookingController extends Controller
         $to   = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
         $from = $to->copy()->subDays(self::PROD_CODE_LOOKBACK_DAYS);
 
-        $rows = DetailProcessProd::with('report:uuid,date')
+        $inRange = fn ($q) => $q->where('is_audit', false)
+            ->whereBetween('date', [$from->toDateString(), $to->toDateString()]);
+
+        // QM 03
+        $process = DetailProcessProd::with('report:uuid,date')
             ->whereHas('product', fn ($q) => $q->where('product_name', $productName))
             ->whereNotNull('production_code')->where('production_code', '!=', '')
-            ->whereHas('report', fn ($q) => $q->where('is_audit', false)
-                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
-            ->get();
+            ->whereHas('report', $inRange)
+            ->get()
+            ->map(fn ($d) => $this->prodCodeOption($d, 'process_prod', $d->report->date));
+
+        // QM 05 (kode produksi ada di header)
+        $siomay = ReportSiomay::whereHas('product', fn ($q) => $q->where('product_name', $productName))
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->where($inRange)
+            ->get()
+            ->map(fn ($r) => $this->prodCodeOption($r, 'siomay', $r->date));
 
         return response()->json(
-            $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
-                ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
-                ->map(fn ($d) => ['value' => 'process_prod:' . $d->uuid, 'text' => $d->production_code])
+            $process->concat($siomay)
+                ->sortByDesc('priority')
+                ->unique('key')
+                ->sortByDesc('date')
+                ->map(fn ($o) => ['value' => $o['type'] . ':' . $o['uuid'], 'text' => $o['code']])
                 ->values()
         );
     }
 
+    private function prodCodeOption($model, string $type, $date): array
+    {
+        return [
+            'type'     => $type,
+            'uuid'     => $model->uuid,
+            'code'     => $model->production_code,
+            'key'      => mb_strtoupper(trim($model->production_code)),
+            'priority' => self::SOURCE_PRIORITY[$type],
+            'date'     => Carbon::parse($date)->toDateString(),
+        ];
+    }
+
     private function resolveProdCode(?string $raw, ?string $productUuid): array
     {
-        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
-        $raw    = trim((string) $raw);
-        $prefix = 'process_prod:';
+        $none = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $raw  = trim((string) $raw);
 
         if ($raw === '') return $none;
 
-        if (str_starts_with($raw, $prefix)) {
+        $name = fn ($v) => mb_strtolower(trim((string) $v));
+        $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
+
+        if (str_starts_with($raw, 'process_prod:')) {
             $src = DetailProcessProd::with('product')
-                ->where('uuid', substr($raw, strlen($prefix)))
+                ->where('uuid', substr($raw, strlen('process_prod:')))
                 ->whereHas('report', fn ($q) => $q->where('is_audit', false))
                 ->first();
 
-            // produk di baris QM 06 harus sama dengan produk di QM 03
-            $name = fn ($v) => mb_strtolower(trim((string) $v));
-            $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
-
             return ($src && $name($src->product?->product_name) === $name($rowProduct))
                 ? ['prod_code' => $src->production_code, 'source_type' => 'process_prod', 'source_uuid' => $src->uuid]
+                : $none;
+        }
+
+        if (str_starts_with($raw, 'siomay:')) {
+            $src = ReportSiomay::with('product')
+                ->where('uuid', substr($raw, strlen('siomay:')))
+                ->where('is_audit', false)
+                ->first();
+
+            return ($src && $name($src->product?->product_name) === $name($rowProduct))
+                ? ['prod_code' => $src->production_code, 'source_type' => 'siomay', 'source_uuid' => $src->uuid]
                 : $none;
         }
 
@@ -450,6 +492,28 @@ class ReportSteamerCookingController extends Controller
             'batches.*.details.*.core_temps.*' => 'nullable|numeric',
         ]);
 
+        $oldBatchUuids  = $report_steamer_cooking->batches()->pluck('uuid')->all();
+        $oldDetailUuids = SteamerCookingDetail::whereIn('batch_uuid', $oldBatchUuids)->pluck('uuid')->all();
+
+        if (!$report_steamer_cooking->is_audit) {
+            $keptDetailUuids = collect($validated['batches'])
+                ->flatMap(fn ($b) => collect($b['details'])->pluck('uuid'))
+                ->filter()->all();
+
+            // baris yang dihapus dari form tidak boleh sudah dipakai QM 14
+            $this->abortIfUsedInPackaging(array_values(array_diff($oldDetailUuids, $keptDetailUuids)), 'steamer');
+
+            // produk tidak boleh diubah kalau sudah dipakai QM 14
+            $oldName = $report_steamer_cooking->product?->product_name;
+            $newName = Product::where('uuid', $validated['product_uuid'])->value('product_name');
+
+            if ($oldName !== $newName
+                && DetailPackagingVerif::usingSource('steamer', $oldDetailUuids)->exists()) {
+                return back()->withInput()->with('error',
+                    'Produk tidak bisa diubah karena sudah dipakai di Verifikasi Proses Pengemasan (QM 14).');
+            }
+        }
+
         DB::beginTransaction();
         try {
             $report_steamer_cooking->update([
@@ -461,13 +525,20 @@ class ReportSteamerCookingController extends Controller
                 'curve_url' => $validated['curve_url'] ?? null,
             ]);
 
+            if ($report_steamer_cooking->wasChanged('gramase')) {
+                DetailPackagingVerif::usingSource('steamer', $oldDetailUuids)
+                    ->update(['gramase' => $report_steamer_cooking->gramase]);
+            }
+
             // Strategi replace-all: hapus batch lama (cascade ke detail & core temp), buat ulang.
             // Konsisten dgn kebanyakan form kamu yg lain, kecuali kamu mau strategi UUID-matching seperti Startup Label.
             $report_steamer_cooking->batches()->delete();
 
             foreach ($validated['batches'] as $batchData) {
                 $batch = SteamerCookingBatch::create([
-                    'uuid' => Str::uuid(),
+                    'uuid' => in_array($batchData['uuid'] ?? null, $oldBatchUuids, true)
+                        ? $batchData['uuid']
+                        : (string) Str::uuid(),
                     'report_uuid' => $report_steamer_cooking->uuid,
                     'steamer_number' => $batchData['steamer_number'],
                     'trolley_count' => $batchData['trolley_count'] ?? null,
@@ -477,10 +548,15 @@ class ReportSteamerCookingController extends Controller
                 ]);
 
                 foreach ($batchData['details'] as $detailData) {
+                    $src = $this->resolveProdCode($detailData['production_code'] ?? null, $validated['product_uuid']);
                     $detail = SteamerCookingDetail::create([
-                        'uuid' => Str::uuid(),
+                        'uuid' => in_array($detailData['uuid'] ?? null, $oldDetailUuids, true)
+                            ? $detailData['uuid']
+                            : (string) Str::uuid(),
                         'batch_uuid' => $batch->uuid,
-                        'production_code' => $detailData['production_code'] ?? null,
+                        'production_code' => $src['prod_code'],
+                        'source_type' => $src['source_type'],
+                        'source_uuid' => $src['source_uuid'],
                         'start_process' => $detailData['start_process'] ?? null,
                         'end_process' => $detailData['end_process'] ?? null,
                         'setup_time' => $detailData['setup_time'] ?? null,
@@ -524,11 +600,16 @@ class ReportSteamerCookingController extends Controller
 
     public function destroy(ReportSteamerCooking $report_steamer_cooking)
     {
-        // TODO: aktifkan setelah QM 14 ter-link ke QM 10
-        // if (!$report_steamer_cooking->is_audit) {
-        //     $uuids = SteamerCookingDetail::whereHas('batch', fn ($q) => $q->where('report_uuid', $report_steamer_cooking->uuid))->pluck('uuid')->all();
-        //     $this->abortIfUsedInXxx($uuids);
-        // }
+        try {
+            if (!$report_steamer_cooking->is_audit) {
+                $uuids = SteamerCookingDetail::whereHas('batch', fn ($q) => $q->where('report_uuid', $report_steamer_cooking->uuid))
+                    ->pluck('uuid')->all();
+
+                $this->abortIfUsedInPackaging($uuids, 'steamer');
+            }
+        } catch (ValidationException $e) {
+            return back()->with('error', $e->validator->errors()->first('details'));
+        }
 
         $report_steamer_cooking->delete(); // cascade ke batches -> details -> core_temps
 
@@ -608,104 +689,104 @@ class ReportSteamerCookingController extends Controller
         return back()->with('success', 'Laporan berhasil disetujui.');
     }
 
-public function exportExcel(Request $request)
-{
-    $request->validate([
-        'filter_type' => 'required|in:range,month',
-        'date_from'   => 'required_if:filter_type,range|nullable|date',
-        'date_to'     => 'required_if:filter_type,range|nullable|date|after_or_equal:date_from',
-        'month'       => 'required_if:filter_type,month|nullable|date_format:Y-m',
-    ]);
+    public function exportExcel(Request $request)
+    {
+        $request->validate([
+            'filter_type' => 'required|in:range,month',
+            'date_from'   => 'required_if:filter_type,range|nullable|date',
+            'date_to'     => 'required_if:filter_type,range|nullable|date|after_or_equal:date_from',
+            'month'       => 'required_if:filter_type,month|nullable|date_format:Y-m',
+        ]);
 
-    if ($request->filter_type === 'month') {
+        if ($request->filter_type === 'month') {
 
-        $dateFrom = Carbon::createFromFormat(
-            'Y-m',
-            $request->month
-        )->startOfMonth();
+            $dateFrom = Carbon::createFromFormat(
+                'Y-m',
+                $request->month
+            )->startOfMonth();
 
-        $dateTo = $dateFrom->copy()->endOfMonth();
+            $dateTo = $dateFrom->copy()->endOfMonth();
 
-        $periodLabel = $dateFrom->translatedFormat('F Y');
+            $periodLabel = $dateFrom->translatedFormat('F Y');
 
-    } else {
+        } else {
 
-        $dateFrom = Carbon::parse(
-            $request->date_from
-        )->startOfDay();
+            $dateFrom = Carbon::parse(
+                $request->date_from
+            )->startOfDay();
 
-        $dateTo = Carbon::parse(
-            $request->date_to
-        )->endOfDay();
+            $dateTo = Carbon::parse(
+                $request->date_to
+            )->endOfDay();
 
-        $periodLabel =
-            $dateFrom->format('d/m/Y') .
-            ' – ' .
-            $dateTo->format('d/m/Y');
+            $periodLabel =
+                $dateFrom->format('d/m/Y') .
+                ' – ' .
+                $dateTo->format('d/m/Y');
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | GET REPORT
+        |--------------------------------------------------------------------------
+        */
+
+        $reports = ReportSteamerCooking::operasional()
+            ->with([
+                'creator',
+                'product',
+                'batches.details.coreTemps',
+            ])
+            ->where('area_uuid', auth()->user()->area_uuid)
+            ->whereBetween('date', [
+                $dateFrom->toDateString(),
+                $dateTo->toDateString()
+            ])
+            ->orderBy('date')
+            ->orderBy('shift')
+            ->get();
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | GET STANDARD CT
+        |--------------------------------------------------------------------------
+        */
+
+        foreach ($reports as $report) {
+
+            $report->standard = SteamerStandard::where(
+                    'product_uuid',
+                    $report->product_uuid
+                )
+                ->where(
+                    'area_uuid',
+                    $report->area_uuid
+                )
+                ->first();
+        }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | FILE NAME
+        |--------------------------------------------------------------------------
+        */
+
+        $filename = 'SteamerCooking_'
+            . $dateFrom->format('Ymd')
+            . '_'
+            . $dateTo->format('Ymd')
+            . '.xlsx';
+
+
+        return Excel::download(
+            new SteamerCookingExport(
+                $reports,
+                $periodLabel
+            ),
+            $filename
+        );
     }
-
-
-    /*
-    |--------------------------------------------------------------------------
-    | GET REPORT
-    |--------------------------------------------------------------------------
-    */
-
-    $reports = ReportSteamerCooking::operasional()
-        ->with([
-            'creator',
-            'product',
-            'batches.details.coreTemps',
-        ])
-        ->where('area_uuid', auth()->user()->area_uuid)
-        ->whereBetween('date', [
-            $dateFrom->toDateString(),
-            $dateTo->toDateString()
-        ])
-        ->orderBy('date')
-        ->orderBy('shift')
-        ->get();
-
-
-    /*
-    |--------------------------------------------------------------------------
-    | GET STANDARD CT
-    |--------------------------------------------------------------------------
-    */
-
-    foreach ($reports as $report) {
-
-        $report->standard = SteamerStandard::where(
-                'product_uuid',
-                $report->product_uuid
-            )
-            ->where(
-                'area_uuid',
-                $report->area_uuid
-            )
-            ->first();
-    }
-
-
-    /*
-    |--------------------------------------------------------------------------
-    | FILE NAME
-    |--------------------------------------------------------------------------
-    */
-
-    $filename = 'SteamerCooking_'
-        . $dateFrom->format('Ymd')
-        . '_'
-        . $dateTo->format('Ymd')
-        . '.xlsx';
-
-
-    return Excel::download(
-        new SteamerCookingExport(
-            $reports,
-            $periodLabel
-        ),
-        $filename
-    );
-}
 }

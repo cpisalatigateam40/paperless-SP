@@ -67,18 +67,7 @@
                     <tbody>
                         @forelse ($batch->details as $detail)
                             <tr>
-                                @php
-                                    $linked = $detail->source_type === 'process_prod' && $detail->source && !$detail->source->report?->is_audit;
-                                    $codeValue = $linked ? 'process_prod:' . $detail->source_uuid : $detail->production_code;
-                                @endphp
-                                <td>
-                                    <select name="batches[{{ $bIndex }}][details][{{ $dIndex }}][production_code]" class="form-control form-control-sm detail-kode-produksi">
-                                        <option value=""></option>
-                                        @if ($detail->production_code)
-                                            <option value="{{ $codeValue }}" selected>{{ $detail->production_code }}</option>
-                                        @endif
-                                    </select>
-                                </td>
+                                <td>{{ $detail->production_code ?? '-' }}</td>
                                 <td>{{ $detail->start_process ?? '-' }}</td>
                                 <td>{{ $detail->end_process ?? '-' }}</td>
                                 <td>{{ $detail->setup_time ?? '-' }}</td>

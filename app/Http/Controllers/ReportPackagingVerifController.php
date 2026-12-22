@@ -9,6 +9,7 @@ use App\Models\DetailBoilingTank;
 use App\Models\DetailSmokeHouse;
 use App\Models\Area;
 use App\Models\ChecklistPackagingDetail;
+use App\Models\SteamerCookingDetail;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Auth;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -432,6 +433,7 @@ class ReportPackagingVerifController extends Controller
 
         return response()->json(
             $smoke->concat($this->boilingOptions($productName, $from, $to))
+                ->concat($this->steamerOptions($productName, $from, $to))
                 ->sortByDesc('date')
                 ->unique('key')
                 ->map(fn ($o) => ['value' => $o['value'], 'text' => $o['text']])
@@ -458,6 +460,23 @@ class ReportPackagingVerifController extends Controller
             ]);
     }
 
+    private function steamerOptions(string $productName, Carbon $from, Carbon $to)
+    {
+        return SteamerCookingDetail::with('batch.report:uuid,date,gramase')
+            ->whereNotNull('production_code')->where('production_code', '!=', '')
+            ->whereHas('batch.report', fn ($q) => $q->where('is_audit', false)
+                ->whereNotNull('gramase')
+                ->whereHas('product', fn ($p) => $p->where('product_name', $productName))
+                ->whereBetween('date', [$from->toDateString(), $to->toDateString()]))
+            ->get()
+            ->map(fn ($d) => [
+                'date'  => Carbon::parse($d->batch->report->date)->toDateString(),
+                'key'   => (float) $d->batch->report->gramase . '|' . mb_strtoupper(trim((string) $d->production_code)),
+                'value' => 'steamer:' . $d->uuid,
+                'text'  => (float) $d->batch->report->gramase . ' gr — ' . $d->production_code,
+            ]);
+    }
+
     private function resolveGramase(?string $raw, ?string $productUuid): array
     {
         $none = ['gramase' => null, 'source_type' => null, 'source_uuid' => null];
@@ -467,29 +486,38 @@ class ReportPackagingVerifController extends Controller
 
         $name = fn ($v) => mb_strtolower(trim((string) $v));
 
-        // prefix => [model, relasi ke produk, kolom gramase di sumber]
+        // jenis => [model, path relasi ke report, path eager load produk, nama produk, gramase]
         $sources = [
-            'smoke_house'  => [DetailSmokeHouse::class,  'product',        fn ($s) => $s->gramase],
-            'boiling_tank' => [DetailBoilingTank::class, 'report.product', fn ($s) => (float) $s->report->gramasi],
+            'smoke_house' => [
+                DetailSmokeHouse::class, 'report', 'product',
+                fn ($s) => $s->product?->product_name,
+                fn ($s) => $s->gramase,
+            ],
+            'boiling_tank' => [
+                DetailBoilingTank::class, 'report', 'report.product',
+                fn ($s) => $s->report?->product?->product_name,
+                fn ($s) => (float) $s->report->gramasi,
+            ],
+            'steamer' => [
+                SteamerCookingDetail::class, 'batch.report', 'batch.report.product',
+                fn ($s) => $s->batch?->report?->product?->product_name,
+                fn ($s) => (float) $s->batch->report->gramase,
+            ],
         ];
 
-        foreach ($sources as $type => [$model, $productRelation, $gramaseOf]) {
+        foreach ($sources as $type => [$model, $reportPath, $with, $productOf, $gramaseOf]) {
             $prefix = $type . ':';
 
             if (!str_starts_with($raw, $prefix)) continue;
 
-            $src = $model::with($productRelation)
+            $src = $model::with($with)
                 ->where('uuid', substr($raw, strlen($prefix)))
-                ->whereHas('report', fn ($q) => $q->where('is_audit', false))
+                ->whereHas($reportPath, fn ($q) => $q->where('is_audit', false))
                 ->first();
-
-            $srcProduct = $type === 'smoke_house'
-                ? $src?->product?->product_name
-                : $src?->report?->product?->product_name;
 
             $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
 
-            return ($src && $name($srcProduct) === $name($rowProduct))
+            return ($src && $name($productOf($src)) === $name($rowProduct))
                 ? ['gramase' => $gramaseOf($src), 'source_type' => $type, 'source_uuid' => $src->uuid]
                 : $none;
         }

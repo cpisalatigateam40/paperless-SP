@@ -8,6 +8,7 @@ use App\Models\RmSiomay;
 use App\Models\Product;
 use App\Models\RawMaterial;
 use App\Models\Area;
+use App\Models\SteamerCookingDetail;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Auth;
@@ -23,10 +24,12 @@ use App\Traits\HasBulkPdfExport;
 use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
 use App\Http\Controllers\Traits\HasExcelImport;
+use App\Http\Controllers\Concerns\GuardsLinkedSources;
+use Illuminate\Validation\ValidationException;
 
 class ReportSiomayController extends Controller
 {
-    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController;
+    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController, GuardsLinkedSources;
 
     protected function auditModel(): string { return ReportSiomay::class; }
     protected function auditRoutePrefix(): string { return 'report_siomays'; }
@@ -316,6 +319,15 @@ class ReportSiomayController extends Controller
     public function destroy($uuid)
     {
         $report = ReportSiomay::where('uuid', $uuid)->firstOrFail();
+
+        try {
+            if (!$report->is_audit) {
+                $this->abortIfUsedInSteamer([$report->uuid], 'siomay');
+            }
+        } catch (ValidationException $e) {
+            return back()->with('error', $e->validator->errors()->first('details'));
+        }
+
         $report->delete();
 
         return redirect()->route('report_siomays.index')->with('success', 'Laporan berhasil dihapus');
@@ -464,9 +476,22 @@ class ReportSiomayController extends Controller
 
     public function update(Request $request, $uuid)
     {
+        $report = ReportSiomay::where('uuid', $uuid)->firstOrFail();
+
+        // produk tidak boleh diubah kalau sudah dipakai QM 10
+        if (!$report->is_audit) {
+            $oldName = $report->product?->product_name;
+            $newName = Product::where('uuid', $request->product_uuid)->value('product_name');
+
+            if ($oldName !== $newName
+                && SteamerCookingDetail::usingSource('siomay', [$report->uuid])->exists()) {
+                return back()->withInput()->with('error',
+                    'Produk tidak bisa diubah karena sudah dipakai di Verifikasi Pemasakan di Steamer (QM 10).');
+            }
+        }
+
         DB::beginTransaction();
         try {
-            $report = ReportSiomay::where('uuid', $uuid)->firstOrFail();
 
             // Update header
             $report->update([
@@ -479,6 +504,11 @@ class ReportSiomayController extends Controller
                 'sensory' => $request->sensory,
                 'gramase' => $request->gramase,
             ]);
+
+            if ($report->wasChanged('production_code')) {
+                SteamerCookingDetail::usingSource('siomay', [$report->uuid])
+                    ->update(['production_code' => $report->production_code]);
+            }
 
             // Hapus detail & raw material lama
             foreach ($report->details as $d) {

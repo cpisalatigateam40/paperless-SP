@@ -24,10 +24,11 @@ use Maatwebsite\Excel\Facades\Excel;
 use Illuminate\Validation\ValidationException;
 use Carbon\Carbon;
 use App\Http\Controllers\Traits\HasAuditController;
+use App\Http\Controllers\Concerns\GuardsLinkedSources;
 
 class ReportBoilingTankController extends Controller
 {
-    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController;
+    use HasBulkApproval, HasBulkPdfExport, HasSortableReport, HasAuditController, GuardsLinkedSources;
 
     protected function auditModel(): string { return ReportBoilingTank::class; }
     protected function auditRoutePrefix(): string { return 'report_boiling_tanks'; }
@@ -424,6 +425,11 @@ class ReportBoilingTankController extends Controller
                 'link_kurva' => $request->link_kurva,
             ]);
 
+            if ($report_boiling_tank->wasChanged('gramasi')) {
+                DetailPackagingVerif::usingSource('boiling_tank', $report_boiling_tank->details()->pluck('uuid')->all())
+                    ->update(['gramase' => $report_boiling_tank->gramasi]);
+            }
+
             // Hapus Kode Produksi yang sudah tidak ada di request (checks-nya ikut
             // terhapus otomatis lewat cascadeOnDelete di FK detail_uuid)
             $report_boiling_tank->details()
@@ -455,12 +461,6 @@ class ReportBoilingTankController extends Controller
                         ->where('report_uuid', $report_boiling_tank->uuid)
                         ->firstOrFail();
                     $detail->update($detailData);
-
-                    // Kode berubah -> ikut koreksi baris QM 14 yang ter-link
-                    if ($detail->wasChanged('kode_produksi')) {
-                        DetailPackagingVerif::usingSource('boiling_tank', [$detail->uuid])
-                            ->update(['production_code' => $detail->kode_produksi]);
-                    }
                 } else {
                     $detail = DetailBoilingTank::create($detailData);
                 }

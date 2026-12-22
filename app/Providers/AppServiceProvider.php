@@ -37,6 +37,8 @@ class AppServiceProvider extends ServiceProvider
             'packaging_verif' => \App\Models\DetailPackagingVerif::class,
             'md_product' => \App\Models\DetailMdProduct::class,
             'boiling_tank' => \App\Models\DetailBoilingTank::class,
+            'steamer' => \App\Models\SteamerCookingDetail::class,
+            'siomay' => \App\Models\ReportSiomay::class,
         ]);
     }
 }

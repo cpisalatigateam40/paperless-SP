@@ -112,11 +112,11 @@ trait GuardsLinkedSources
         }
     }
 
-    protected function abortIfUsedInSteamer(array $processDetailUuids): void
+    protected function abortIfUsedInSteamer(array $sourceUuids, string $sourceType = 'process_prod'): void
     {
-        if (empty($processDetailUuids)) return;
+        if (empty($sourceUuids)) return;
 
-        if (SteamerCookingDetail::usingSource('process_prod', $processDetailUuids)->exists()) {
+        if (SteamerCookingDetail::usingSource($sourceType, $sourceUuids)->exists()) {
             throw ValidationException::withMessages([
                 'details' => 'Data ini sudah dipakai di Verifikasi Pemasakan di Steamer (QM 10) dan tidak bisa dihapus.',
             ]);
