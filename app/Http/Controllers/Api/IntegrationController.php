@@ -28,9 +28,83 @@ class IntegrationController extends Controller
         return $this->respond($request, ['core_temp', 'metal_detector']);
     }
 
+    /**
+     * Core temp DETAIL: dipaginasi per baris (satu baris = satu proses smoke house
+     * yang punya step ber-actual_ct), urut tanggal lalu jam mulai proses.
+     */
     public function coreTemp(Request $request)
     {
-        return $this->respond($request, ['core_temp']);
+        $validated = $this->validateFilters($request);
+        [$from, $to] = $this->resolveRange($validated);
+        [$areas] = $this->resolveAreas($validated);
+
+        $page    = (int) ($validated['page'] ?? 1);
+        $perPage = (int) ($validated['per_page'] ?? self::DEFAULT_PER_PAGE);
+
+        $query = $this->coreTempDetailQuery($from, $to, $areas->pluck('uuid')->all());
+        $model = $query->getModel();
+        $table = $model->getTable();
+
+        $paginator = $query
+            ->orderBy('reports.report_date')
+            ->orderBy("{$table}.start_process")
+            ->orderBy($model->getQualifiedKeyName()) // agar baris tidak pindah antar halaman
+            ->paginate(
+                $perPage,
+                ["{$table}.*", 'reports.report_area_uuid', 'reports.report_date'],
+                'page',
+                $page
+            );
+
+        // Relasi hanya dimuat untuk baris di halaman ini
+        $paginator->getCollection()->load([
+            'product' => fn ($q) => $q->withoutGlobalScope(UserAreaScope::class),
+            'steps',
+        ]);
+
+        $rows = collect($paginator->items());
+
+        // [area_uuid => [date => rows[]]]
+        $collected = [];
+        foreach ($rows as $detail) {
+            $row = $this->mapCoreTemp($detail);
+
+            if ($row) {
+                $date = Carbon::parse($detail->report_date)->format('Y-m-d');
+                $collected[$detail->report_area_uuid][$date][] = $row;
+            }
+        }
+
+        $data = $areas->map(function ($area) use ($collected) {
+            $records = collect($collected[$area->uuid] ?? [])
+                ->map(fn ($items, $date) => [
+                    'date'      => $date,
+                    'core_temp' => $items,
+                ])
+                ->values();
+
+            return [
+                'plant'   => ['uuid' => $area->uuid, 'name' => $area->name],
+                'records' => $records,
+            ];
+        })->values();
+
+        $dates = $rows->map(fn ($r) => Carbon::parse($r->report_date)->format('Y-m-d'));
+
+        return response()->json([
+            'success'    => true,
+            'filters'    => $this->filtersPayload($validated),
+            'pagination' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page'     => $paginator->perPage(),
+                'total_rows'   => $paginator->total(),
+                'last_page'    => $paginator->lastPage(),
+                'has_more'     => $paginator->hasMorePages(),
+                'from_date'    => $dates->first(),
+                'to_date'      => $dates->last(),
+            ],
+            'data'       => $data,
+        ]);
     }
 
     /**
@@ -150,6 +224,54 @@ class IntegrationController extends Controller
                 ],
             ];
         })->values();
+
+        return response()->json([
+            'success' => true,
+            'filters' => $this->filtersPayload($validated),
+            'data'    => $data,
+        ]);
+    }
+
+    /**
+     * Core temp SUMMARY: jumlah pengukuran per plant, dikelompokkan
+     * std / over / under / skipped (aturan sama dengan dashboard).
+     */
+    public function coreTempStatistics(Request $request)
+    {
+        $validated = $this->validateFilters($request);
+        [$from, $to] = $this->resolveRange($validated);
+        [$areas] = $this->resolveAreas($validated);
+
+        $reports = ReportSmokeHouse::withoutGlobalScope(UserAreaScope::class)
+            ->whereIn('area_uuid', $areas->pluck('uuid')->all())
+            ->where(function ($q) {
+                $q->where('is_audit', false)->orWhereNull('is_audit');
+            })
+            ->whereDate('date', '>=', $from->toDateString())
+            ->whereDate('date', '<=', $to->toDateString())
+            ->with('details.steps')
+            ->get();
+
+        // [area_uuid => ['total' => n, 'std' => n, 'over' => n, 'under' => n, 'skipped' => n]]
+        $counts = [];
+        foreach ($reports as $report) {
+            foreach ($report->details as $detail) {
+                $measure = $this->coreTempMeasure($detail);
+
+                if (!$measure) {
+                    continue;
+                }
+
+                $counts[$report->area_uuid] ??= ['total' => 0, 'std' => 0, 'over' => 0, 'under' => 0, 'skipped' => 0];
+                $counts[$report->area_uuid]['total']++;
+                $counts[$report->area_uuid][$this->classifyCoreTemp(...$measure)]++;
+            }
+        }
+
+        $data = $areas->map(fn ($area) => [
+            'plant'     => ['uuid' => $area->uuid, 'name' => $area->name],
+            'core_temp' => $counts[$area->uuid] ?? ['total' => 0, 'std' => 0, 'over' => 0, 'under' => 0, 'skipped' => 0],
+        ])->values();
 
         return response()->json([
             'success' => true,
@@ -347,35 +469,100 @@ class IntegrationController extends Controller
             $date = Carbon::parse($report->date)->format('Y-m-d');
 
             foreach ($report->details as $detail) {
-                // step terakhir (selain Showering & Cooling Down) yang actual_ct-nya terisi
-                $step = $detail->steps
-                    ->filter(fn ($s) =>
-                        $s->process_name !== self::SHOWERING_PROCESS
-                        && $s->actual_ct !== null
-                        && trim((string) $s->actual_ct) !== ''
-                    )
-                    ->last();
+                $row = $this->mapCoreTemp($detail);
 
-                if (!$step) {
-                    continue;
+                if ($row) {
+                    $out[$report->area_uuid][$date][] = $row;
                 }
-
-                $actual = $this->toFloat($step->actual_ct);
-                [$lower, $upper] = $this->parseLimit($step->setting_ct);
-
-                $out[$report->area_uuid][$date][] = [
-                    'product_uuid'    => $detail->product_uuid,
-                    'product'         => $detail->product?->product_name,
-                    'production_code' => $detail->production_code,
-                    'upper_temp'      => $upper,
-                    'lower_temp'      => $lower,
-                    'actual_temp'     => $actual,
-                    'is_within_limit' => $this->withinLimit($actual, $lower, $upper),
-                ];
             }
         }
 
         return $out;
+    }
+
+    private function coreTempDetailQuery(Carbon $from, Carbon $to, array $areaUuids): Builder
+    {
+        $relation   = (new ReportSmokeHouse())->details();
+        $model      = $relation->getRelated();
+        $table      = $model->getTable();
+        $foreignKey = $relation->getForeignKeyName();
+        $localKey   = $relation->getLocalKeyName();
+
+        $reports = ReportSmokeHouse::withoutGlobalScope(UserAreaScope::class)
+            ->select(["{$localKey} as sh_report_key", 'area_uuid as report_area_uuid', 'date as report_date'])
+            ->whereIn('area_uuid', $areaUuids)
+            ->where(function ($q) {
+                $q->where('is_audit', false)->orWhereNull('is_audit');
+            })
+            ->whereDate('date', '>=', $from->toDateString())
+            ->whereDate('date', '<=', $to->toDateString());
+
+        return $model->newQuery()
+            ->joinSub($reports, 'reports', 'reports.sh_report_key', '=', "{$table}.{$foreignKey}")
+            // hanya proses yang punya step terukur (selain Showering & Cooling Down)
+            ->whereHas('steps', function ($q) {
+                $q->where(fn ($w) => $w->where('process_name', '!=', self::SHOWERING_PROCESS)->orWhereNull('process_name'))
+                  ->whereNotNull('actual_ct')
+                  ->whereRaw("TRIM(actual_ct) != ''");
+            });
+    }
+
+    /** [actual, lower, upper] dari step terakhir yang terukur, atau null bila tidak ada. */
+    private function coreTempMeasure($detail): ?array
+    {
+        // step terakhir (selain Showering & Cooling Down) yang actual_ct-nya terisi
+        $step = $detail->steps
+            ->filter(fn ($s) =>
+                $s->process_name !== self::SHOWERING_PROCESS
+                && $s->actual_ct !== null
+                && trim((string) $s->actual_ct) !== ''
+            )
+            ->last();
+
+        if (!$step) {
+            return null;
+        }
+
+        [$lower, $upper] = $this->parseLimit($step->setting_ct);
+
+        return [$this->toFloat($step->actual_ct), $lower, $upper];
+    }
+
+    private function mapCoreTemp($detail): ?array
+    {
+        $measure = $this->coreTempMeasure($detail);
+
+        if (!$measure) {
+            return null;
+        }
+
+        [$actual, $lower, $upper] = $measure;
+
+        return [
+            'product_uuid'    => $detail->product_uuid,
+            'product'         => $detail->product?->product_name,
+            'production_code' => $detail->production_code,
+            'upper_temp'      => $upper,
+            'lower_temp'      => $lower,
+            'actual_temp'     => $actual,
+            'is_within_limit' => $this->withinLimit($actual, $lower, $upper),
+        ];
+    }
+
+    /** std / over / under / skipped; sama dengan klasifikasi di dashboard. */
+    private function classifyCoreTemp(?float $actual, ?float $lower, ?float $upper): string
+    {
+        if ($actual === null || ($lower === null && $upper === null)) {
+            return 'skipped';
+        }
+        if ($lower !== null && $actual < $lower) {
+            return 'under';
+        }
+        if ($upper !== null && $actual > $upper) {
+            return 'over';
+        }
+
+        return 'std';
     }
 
     // =====================================================================
