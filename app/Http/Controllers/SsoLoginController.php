@@ -20,6 +20,12 @@ class SsoLoginController extends Controller
                 'project_uuid' => config('services.employee_api.this_project_uuid'),
             ]);
 
+        \Log::info('SSO verify', [
+            'status'            => $response->status(),
+            'body'              => $response->body(),
+            'sent_project_uuid' => config('services.employee_api.this_project_uuid'),
+        ]);
+
         if ($response->status() === 403) {
             return redirect('/login')->withErrors([
                 'sso' => 'Anda tidak memiliki akses ke sistem Premix.',
@@ -49,8 +55,11 @@ class SsoLoginController extends Controller
         
 
         Auth::login($user);
+        \Log::info('SSO user lookup', ['found' => (bool) $user, 'user_uuid' => $remoteUser['uuid'] ?? null]);
         $request->session()->regenerate();
-
+        $request->session()->put('is_auditor', (bool) $response->json('audit_mode', false));
+        
+        \Log::info('SSO after login', ['auth_check' => Auth::check(), 'user' => Auth::id()]);
         return redirect()->intended('/');
     }
 

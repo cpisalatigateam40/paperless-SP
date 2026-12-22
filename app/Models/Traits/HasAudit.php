@@ -70,7 +70,24 @@ trait HasAudit
     }
     public function scopeOperasional($query)
     {
-        return $query->where('is_audit', false);
+        $model = $query->getModel();
+        $isAudit = $model->qualifyColumn('is_audit');
+
+        if (! session('is_auditor')) {
+            return $query->where($isAudit, false); // whatever it does today
+        }
+
+        // auditor mode: audit rows + operational rows without an audit copy
+        $audited = $model->newQuery()
+            ->where('is_audit', true)
+            ->whereNotNull('source_uuid')
+            ->select('source_uuid');
+
+        return $query->where(fn ($q) => $q
+            ->where($isAudit, true)
+            ->orWhere(fn ($s) => $s
+                ->where($isAudit, false)
+                ->whereNotIn($model->qualifyColumn('uuid'), $audited)));
     }
     public function scopeAudit($query)
     {
