@@ -14,11 +14,13 @@ use App\Http\Controllers\GmpController;
 use App\Http\Controllers\MetalDetectorController;
 use App\Http\Controllers\ReportBoilingTankController;
 use App\Http\Controllers\FragileItemController;
+use App\Http\Controllers\MasterWaterbathController;
 use App\Http\Controllers\ReportFragileItemController;
 use App\Http\Controllers\QcEquipmentController;
 use App\Http\Controllers\ReportQcEquipmentController;
 use App\Http\Controllers\ScaleController;
 use App\Http\Controllers\ReportScaleController;
+use App\Http\Controllers\MasterPasteurController;
 use App\Http\Controllers\ThermometerController;
 use App\Http\Controllers\RoomEquipmentController;
 use App\Http\Controllers\ReportReCleanlinessController;
@@ -87,6 +89,7 @@ use App\Http\Controllers\ReportAuditPackingPrimerController;
 use App\Http\Controllers\MasterBoilingTankStandardController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\TraceabilityController;
+use App\Http\Controllers\ReportMdRejectController;
 
 
 Route::get('/', function () {
@@ -232,6 +235,10 @@ Route::middleware(['auth'])->group(function () {
             // untuk ajax tambah detail berdasarkan produk jika nanti diperlukan
             Route::get('/{product_uuid}/add-detail', 'addDetail')->name('add-detail');
         });
+
+    Route::get('master_waterbaths/by-product/{productUuid}', [MasterWaterbathController::class, 'byProduct'])
+        ->name('master_waterbaths.by_product');
+    Route::resource('master_waterbaths', MasterWaterbathController::class);
 
     Route::prefix('master-boiling-tank-standard')
     ->name('master_boiling_tank_standards.')
@@ -1550,6 +1557,8 @@ Route::middleware(['auth'])->group(function () {
     Route::get('report-rtg-steamers/export-pdf-bulk', [ReportRtgSteamerController::class, 'exportPdfBulk'])
     ->name('report_rtg_steamers.export_pdf_bulk');
 
+    Route::get('report-pasteurs/master/{product_uuid}', [ReportPasteurController::class, 'masterByProduct'])
+    ->name('report_pasteurs.master');
     Route::prefix('report-pasteurs')
         ->name('report_pasteurs.')
         ->controller(ReportPasteurController::class)
@@ -1722,6 +1731,8 @@ Route::middleware(['auth'])->group(function () {
     });
     
 
+    Route::get('report_waterbaths/master/{productUuid}', [ReportWaterbathController::class, 'masterStandard'])
+    ->name('report_waterbaths.master_standard');
     Route::prefix('report-waterbaths')
         ->name('report_waterbaths.')
         ->controller(ReportWaterbathController::class)
@@ -1851,8 +1862,46 @@ Route::middleware(['auth'])->group(function () {
         ->name('formulas.updateDetail');
 
     Route::get('/check-vars', function () {
-    dd(php_ini_loaded_file(), ini_get('max_input_vars'));
-});
+        dd(php_ini_loaded_file(), ini_get('max_input_vars'));
+    });
 
+    Route::get('master-pasteurs/by-product/{product_uuid}', [MasterPasteurController::class, 'byProduct'])
+        ->name('master_pasteurs.by_product');
+
+    Route::resource('master-pasteurs', MasterPasteurController::class)
+        ->parameters(['master-pasteurs' => 'master_pasteur'])
+        ->names('master_pasteurs')
+        ->except(['show']);
+
+    });
+
+    Route::post('report_md_rejects/bulk-known', [ReportMdRejectController::class, 'bulkKnown'])->name('report_md_rejects.bulk-known');
+    Route::post('report_md_rejects/bulk-approve', [ReportMdRejectController::class, 'bulkApprove'])->name('report_md_rejects.bulk-approve');
+    Route::get('report_md_rejects/bulk-known-count', [ReportMdRejectController::class, 'bulkKnownCount'])->name('report_md_rejects.bulk-known-count');
+    Route::get('report_md_rejects/bulk-approve-count', [ReportMdRejectController::class, 'bulkApproveCount'])->name('report_md_rejects.bulk-approve-count');
+    Route::get('report_md_rejectss/export-pdf-bulk', [ReportMdRejectController::class, 'exportPdfBulk'])
+    ->name('report_md_rejects.export_pdf_bulk');
+    Route::get('report_md_rejects/template', [ReportMdRejectController::class, 'downloadTemplate'])
+    ->name('report_md_rejects.template');
+    Route::post('report_md_rejects/import', [ReportMdRejectController::class, 'importExcel'])
+        ->name('report_md_rejects.import');
+    Route::prefix('report-md-rejects')
+    ->name('report_md_rejects.')
+    ->controller(ReportMdRejectController::class)
+    ->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::get('/create', 'create')->name('create');
+        Route::post('/', 'store')->name('store');
+        Route::post('/export-excel', 'exportExcel')->name('export');
+        Route::get('/audit-data', 'auditIndex')->name('audit');
+        Route::get('/copy-to-audit/{uuid}', 'copyToAudit')->name('copy-to-audit');
+        Route::post('/auto-audit/{uuid}', 'autoNormalizeAudit')->name('auto-audit');
+        Route::post('/bulk-auto-audit', 'bulkAutoNormalizeAudit')->name('bulk-auto-audit');
+        Route::delete('/{uuid}', 'destroy')->name('destroy');
+        Route::get('/{uuid}/edit', 'edit')->name('edit');
+        Route::put('/{uuid}', 'update')->name('update');
+        Route::post('/{id}/approve', 'approve')->name('approve');
+        Route::get('/{uuid}/export-pdf', 'exportPdf')->name('export-pdf');
+        Route::post('/{id}/known', 'known')->name('known');
     });
 });

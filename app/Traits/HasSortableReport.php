@@ -60,6 +60,10 @@ trait HasSortableReport
                 break;
         }
 
+        // tie-breaker: baris dengan nilai sort sama selalu berurutan konsisten
+        $table = $query->getModel()->getTable();
+        $query->orderBy($query->getModel()->getQualifiedKeyName(), 'desc');
+
         return $query;
     }
 }

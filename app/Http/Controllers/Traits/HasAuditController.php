@@ -85,6 +85,11 @@ trait HasAuditController
         }
     }
 
+    protected function auditSortConfig(): array
+    {
+        return [];
+    }
+
     /**
      * Query gabungan: semua baris audit + baris operasional yang belum punya salinan
      */
@@ -123,9 +128,23 @@ trait HasAuditController
             });
         }
 
-        return $query
-            ->orderBy($this->auditDateColumn(), 'desc')
-            ->orderBy($this->auditTimeColumn(), 'desc');
+        $table = (new $model)->getTable();
+
+        // urutan acuan = persis hasil sorting halaman operasional (default "Terbaru")
+        $ref = $model::operasional();
+        $this->applyReportSort($ref, new Request(), $this->auditSortConfig());
+        $orderedUuids = $ref->pluck("{$table}.uuid")->all();
+
+        if (!empty($orderedUuids)) {
+            $list = implode(',', array_map(fn ($u) => DB::getPdo()->quote($u), $orderedUuids));
+            $key  = "COALESCE({$table}.source_uuid, {$table}.uuid)";
+
+            // salinan audit ikut posisi data operasional asalnya
+            $query->orderByRaw("FIELD({$key}, {$list}) = 0")   // yang tidak ada di acuan ke paling bawah
+                ->orderByRaw("FIELD({$key}, {$list}) ASC");
+        }
+
+        return $query;
     }
 
     public function autoNormalizeAudit($uuid)

@@ -46,6 +46,10 @@ return [
         'key' => env('LOGIN_BYPASS_KEY'),
     ],
 
+    'integration' => [
+        'api_key' => env('INTEGRATION_API_KEY'),
+    ],
+
 
 
 ];

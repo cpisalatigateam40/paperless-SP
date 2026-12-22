@@ -21,7 +21,9 @@ Request::is(
 'steamer-standards*',
 'form-numbers*',
 'metal_detectors*',
-'master-boiling-tank-standard*'
+'master-boiling-tank-standard*',
+'master-pasteurs*',
+'master_waterbaths*'
 );
 $isAccessControl = Request::is('roles*') || Request::is('permissions*');
 $isMeatPrep =
@@ -73,7 +75,8 @@ $isNonProses = Request::is([
 ]);
 $isKetidaksesuaian = Request::is([
 'report-production-nonconformities*',
-'report-foreign-objects*'
+'report-foreign-objects*',
+'report-md-rejects*'
 ]);
 $isAudit = Request::is([
 'report-audit-packing-primers*'
@@ -247,6 +250,10 @@ body.audit-mode-page .table-bordered th {
                     href="{{ route('form-numbers.index') }}">Nomor Form</a>
                 <a class="collapse-item {{ Request::is('metal_detectors*') ? 'active' : '' }}"
                     href="{{ route('metal_detectors.index') }}">Metal Detector</a>
+                <a class="collapse-item {{ Request::is('master-pasteurs*') ? 'active' : '' }}"
+                    href="{{ route('master_pasteurs.index') }}">Master Pasteurisasi Retort Chamber</a>
+                <a class="collapse-item {{ Request::is('master_waterbaths*') ? 'active' : '' }}"
+                    href="{{ route('master_waterbaths.index') }}">Master Pasteurisasi Waterbath</a>
             </div>
         </div>
     </li>
@@ -533,6 +540,11 @@ body.audit-mode-page .table-bordered th {
                 <a class="collapse-item {{ Request::is('report-foreign-objects*') ? 'active' : '' }}"
                     href="{{ $reportLink('report-foreign-objects.index') }}">
                     Pemeriksaan Kontaminasi Benda Asing
+                </a>
+
+                <a class="collapse-item {{ Request::is('report-md-rejects*') ? 'active' : '' }}"
+                    href="{{ $reportLink('report_md_rejects.index') }}">
+                    Pemeriksaan Produk Reject Metal Detector
                 </a>
             </div>
         </div>
