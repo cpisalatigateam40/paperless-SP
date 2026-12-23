@@ -12,8 +12,9 @@ Route::prefix('integration')
     ->middleware(['api.key', 'throttle:60,1'])
     ->controller(IntegrationController::class)
     ->group(function () {
-        Route::get('/summary', 'summary');    
+        Route::get('/summary', 'summary');
         Route::get('/metal-detector', 'metalDetector');
-        Route::get('/core-temp', 'coreTemp');
         Route::get('/metal-detector/statistics', 'statistics');
+        Route::get('/core-temp', 'coreTemp');
+        Route::get('/core-temp/statistics', 'coreTempStatistics');   // new
     });
