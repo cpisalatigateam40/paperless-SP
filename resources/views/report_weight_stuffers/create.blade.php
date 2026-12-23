@@ -53,7 +53,9 @@
                             </div>
                             <div class="col-md-6">
                                 <label>Gramase (gr)</label>
-                                <input type="number" step="0.01" name="details[0][gramase]" class="form-control" placeholder="mis: 205">
+                                <select name="details[0][gramase]" class="form-control gramase-select">
+                                    <option></option>
+                                </select>
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label>Kode Produksi</label>
@@ -292,39 +294,107 @@ const blockTemplateHtml = detailsContainer.querySelector('.detail-block').outerH
 
 const prodCodeUrl = @json(route('report_weight_stuffers.getProdCodeOptions'));
 
+const PFX = 'process_prod:';
+const isLinked = v => !!v && v.startsWith(PFX);
+
+function pairSelects(block, from) {
+    if (block._pairing) return;
+    block._pairing = true;
+
+    const codeSel = block.querySelector('.prod-code-select');
+    const gramSel = block.querySelector('.gramase-select');
+    const me    = from === 'code' ? codeSel : gramSel;
+    const other = from === 'code' ? gramSel : codeSel;
+
+    const setValue = function (sel, value, text) {
+        if (value && ![...sel.options].some(o => o.value === value)) {
+            sel.add(new Option(text || value, value));
+        }
+        $(sel).val(value).trigger('change.select2');
+    };
+
+    if (isLinked(me.value)) {
+        // pilih sumber: pasangan ikut ke sumber yang sama
+        if ([...other.options].some(o => o.value === me.value)) {
+            setValue(other, me.value);
+        } else if (isLinked(other.value)) {
+            setValue(other, '');   // sumber tanpa gramase
+        }
+    } else if (isLinked(other.value)) {
+        // diubah ke manual atau dikosongkan: putus link
+        if (from === 'gram') {
+            const meta = (block._src || {})[other.value];
+            setValue(other, meta ? meta.text : '', meta ? meta.text : '');  // kode jadi manual
+        } else {
+            setValue(other, '');    // gramase ter-link dikosongkan
+        }
+    }
+
+    block._pairing = false;
+}
+
+$(detailsContainer).on('change', '.prod-code-select', function () {
+    pairSelects(this.closest('.detail-block'), 'code');
+});
+$(detailsContainer).on('change', '.gramase-select', function () {
+    pairSelects(this.closest('.detail-block'), 'gram');
+});
+
 function loadProdCodes(block, keepSelection) {
     const productSel = block.querySelector('.select2-product');
     const codeSel    = block.querySelector('.prod-code-select');
+    const gramSel    = block.querySelector('.gramase-select');
     const date       = document.querySelector('input[name="date"]').value;
 
     // ganti tanggal: pertahankan pilihan lama. ganti produk: kosongkan
-    const keepVal  = keepSelection ? codeSel.value : '';
-    const keepText = (keepSelection && codeSel.selectedOptions[0]) ? codeSel.selectedOptions[0].text : '';
+    const keep = sel => keepSelection
+        ? { v: sel.value, t: sel.selectedOptions[0] ? sel.selectedOptions[0].text : '' }
+        : { v: '', t: '' };
+    const kCode = keep(codeSel);
+    const kGram = keep(gramSel);
 
-    // abaikan respons lama bila produk diganti cepat-cepatan
     const token = codeSel._token = Symbol();
 
-    const render = function (opts) {
-        if ($(codeSel).data('select2')) $(codeSel).select2('destroy');
-        codeSel.innerHTML = '<option></option>';
-        opts.forEach(function (o) { codeSel.add(new Option(o.text, o.value)); });
+    const restore = function (sel, k) {
+        if (!k.v) return;
+        if (![...sel.options].some(o => o.value === k.v)) sel.add(new Option(k.t || k.v, k.v));
+        sel.value = k.v;
+    };
 
-        if (keepVal) {
-            if (![...codeSel.options].some(function (o) { return o.value === keepVal; })) {
-                codeSel.add(new Option(keepText || keepVal, keepVal));
+    const render = function (opts) {
+        [codeSel, gramSel].forEach(function (s) {
+            if ($(s).data('select2')) $(s).select2('destroy');
+            s.innerHTML = '<option></option>';
+        });
+
+        block._src = {};
+        opts.forEach(function (o) {
+            codeSel.add(new Option(o.text, o.value));
+            if (o.gramase !== null && o.gramase !== undefined) {
+                gramSel.add(new Option(o.gramase + ' gr — ' + o.text, o.value));
             }
-            codeSel.value = keepVal;
-        } else if (opts.length === 1) {
-            codeSel.value = opts[0].value;   // hanya satu kode: pilih otomatis
-        }
+            block._src[o.value] = o;
+        });
+
+        restore(codeSel, kCode);
+        restore(gramSel, kGram);
+        if (!kCode.v && opts.length === 1) codeSel.value = opts[0].value;   // hanya satu kode: pilih otomatis
 
         $(codeSel).select2({
-            width: '100%',
-            tags: true,
-            placeholder: 'Kode Produksi',
-            allowClear: true,
-            dropdownParent: $(block)
+            width: '100%', tags: true, placeholder: 'Kode Produksi',
+            allowClear: true, dropdownParent: $(block)
         });
+
+        $(gramSel).select2({
+            width: '100%', tags: true, placeholder: 'Gramase (gr)',
+            allowClear: true, dropdownParent: $(block),
+            createTag: function (params) {
+                const term = params.term.trim();
+                return /^\d+(\.\d+)?$/.test(term) ? { id: term, text: term } : null;
+            }
+        });
+
+        if (!kCode.v && !kGram.v) pairSelects(block, 'code');
     };
 
     if (!productSel.value) { render([]); return Promise.resolve(); }
@@ -435,13 +505,14 @@ document.getElementById('addDetailBlock').addEventListener('click', function () 
     const lastBlock = detailsContainer.querySelector('.detail-block:last-of-type');
     const prevProductSelect = lastBlock.querySelector('.select2-product');
     const prevCodeSel = lastBlock.querySelector('.prod-code-select');
-    const prevGramase = lastBlock.querySelector('input[name$="[gramase]"]');
+    const prevGramSel  = lastBlock.querySelector('.gramase-select');
+    const prevGramVal  = prevGramSel.value;
+    const prevGramText = prevGramSel.selectedOptions[0] ? prevGramSel.selectedOptions[0].text : '';
 
     const prevCodeVal  = prevCodeSel.value;
     const prevCodeText = prevCodeSel.selectedOptions[0] ? prevCodeSel.selectedOptions[0].text : '';
 
     newBlock.querySelector('.select2-product').value = prevProductSelect.value;
-    newBlock.querySelector('input[name$="[gramase]"]').value = prevGramase.value;
 
     newBlock.querySelector('.remove-detail-block').style.display = 'inline-block';
 
@@ -451,12 +522,20 @@ document.getElementById('addDetailBlock').addEventListener('click', function () 
     initSelect2(newBlock);
 
     loadProdCodes(newBlock, false).then(function () {
-        if (!prevCodeVal) return;
-        const sel = newBlock.querySelector('.prod-code-select');
-        if (![...sel.options].some(function (o) { return o.value === prevCodeVal; })) {
-            sel.add(new Option(prevCodeText || prevCodeVal, prevCodeVal));
+        if (prevCodeVal) {
+            const sel = newBlock.querySelector('.prod-code-select');
+            if (![...sel.options].some(o => o.value === prevCodeVal)) {
+                sel.add(new Option(prevCodeText || prevCodeVal, prevCodeVal));
+            }
+            $(sel).val(prevCodeVal).trigger('change');   // memicu pairing gramase bila ter-link
         }
-        $(sel).val(prevCodeVal).trigger('change');
+
+        // gramase manual (tidak ter-link): salin langsung
+        if (prevGramVal && !isLinked(prevGramVal)) {
+            const gs = newBlock.querySelector('.gramase-select');
+            gs.add(new Option(prevGramText || prevGramVal, prevGramVal));
+            $(gs).val(prevGramVal).trigger('change.select2');
+        }
     });
 
     newBlock.scrollIntoView({ behavior: 'smooth', block: 'start' });

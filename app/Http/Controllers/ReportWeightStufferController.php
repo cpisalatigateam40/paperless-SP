@@ -12,6 +12,9 @@ use App\Models\VemagStuffer;
 use App\Models\Vemag2Stuffer;
 use App\Models\HandtmannStuffer;
 use App\Models\DetailProcessProd;
+use App\Models\DetailSmokeHouse;
+use App\Models\DetailPackagingVerif;
+use App\Models\DetailMdProduct;
 use App\Models\Area;
 use App\Models\CaseStuffer;
 use App\Models\WeightStuffer;
@@ -31,6 +34,7 @@ use App\Traits\HasBulkPdfExport;
 use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
 use App\Http\Controllers\Concerns\GuardsLinkedSources;
+use Illuminate\Validation\ValidationException;
 
 class ReportWeightStufferController extends Controller
 {
@@ -257,7 +261,7 @@ class ReportWeightStufferController extends Controller
                 'weight_standard' => $detail['weight_standard'] ?? null,
                 'long_standard' => $detail['long_standard'] ?? null,
                 'fla_standard' => $detail['fla_standard'] ?? null,
-                'gramase' => $detail['gramase'] ?? null,
+                'gramase' => $src['gramase'] ?? $this->numericOrNull($detail['gramase'] ?? null),
                 'weight_status' => $detail['weight_status'] ?? null,
                 'weight_corrective_action' => $detail['weight_corrective_action'] ?? null,
                 'weight_notes' => $detail['weight_notes'] ?? null,
@@ -407,14 +411,18 @@ class ReportWeightStufferController extends Controller
         return response()->json(
             $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
                 ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
-                ->map(fn ($d) => ['value' => 'process_prod:' . $d->uuid, 'text' => $d->production_code])
+                ->map(fn ($d) => [
+                    'value'   => 'process_prod:' . $d->uuid,
+                    'text'    => $d->production_code,
+                    'gramase' => $d->gramase !== null ? (float) $d->gramase : null,
+                ])
                 ->values()
         );
     }
 
     private function resolveProdCode(?string $raw, ?string $productUuid): array
     {
-        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $none   = ['prod_code' => null, 'gramase' => null, 'source_type' => null, 'source_uuid' => null];
         $raw    = trim((string) $raw);
         $prefix = 'process_prod:';
 
@@ -431,11 +439,22 @@ class ReportWeightStufferController extends Controller
             $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
 
             return ($src && $name($src->product?->product_name) === $name($rowProduct))
-                ? ['prod_code' => $src->production_code, 'source_type' => 'process_prod', 'source_uuid' => $src->uuid]
+                ? [
+                    'prod_code'   => $src->production_code,
+                    'gramase'     => $src->gramase,
+                    'source_type' => 'process_prod',
+                    'source_uuid' => $src->uuid,
+                ]
                 : $none;
         }
 
-        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null]; // ketik manual
+        return ['prod_code' => $raw, 'gramase' => null, 'source_type' => null, 'source_uuid' => null]; // ketik manual
+    }
+
+    private function numericOrNull($v)
+    {
+        $v = trim((string) $v);
+        return is_numeric($v) ? $v : null;
     }
 
     public function destroy($uuid)
@@ -476,7 +495,7 @@ class ReportWeightStufferController extends Controller
                 'source_uuid'     => $src['source_uuid'],
                 'time'                     => $detail['time'],
                 'machine'                  => $detail['machine'] ?? null,
-                'gramase'                  => $detail['gramase'] ?? null,
+                'gramase' => $src['gramase'] ?? $this->numericOrNull($detail['gramase'] ?? null),
 
                 'weight_standard'          => $detail['weight_standard'] ?? null,
                 'weight_status'            => $detail['weight_status'] ?? null,
@@ -755,17 +774,33 @@ public function exportPdf($uuid, $detail_uuid)
             ->with(['details.documentations'])
             ->firstOrFail();
 
-        $report->update([
-            'date'  => $request->date,
-            'shift' => $request->shift ?? $report->shift,
-        ]);
-
         $oldUuids  = $report->details->pluck('uuid')->all();
         $keptUuids = collect($request->details)->pluck('uuid')->filter()->intersect($oldUuids)->values()->all();
 
         if (!$report->is_audit) {
             $this->abortIfUsedInSmokeHouse(array_values(array_diff($oldUuids, $keptUuids)));
+
+            $oldDetails = $report->details->keyBy('uuid');
+            $names = Product::whereIn('uuid', collect($request->details)->pluck('product_uuid'))
+                ->pluck('product_name', 'uuid');
+            $norm = fn ($v) => mb_strtolower(trim((string) $v));
+
+            $changed = collect($request->details)
+                ->filter(fn ($d) => $oldDetails->has($d['uuid'] ?? '')
+                    && $norm($oldDetails[$d['uuid']]->product?->product_name) !== $norm($names[$d['product_uuid']] ?? null))
+                ->pluck('uuid')->all();
+
+            if ($changed && DetailSmokeHouse::usingSource('stuffer', $changed)->exists()) {
+                throw ValidationException::withMessages([
+                    'details' => 'Produk tidak bisa diubah karena baris ini sudah dipakai di QM 09.',
+                ]);
+            }
         }
+
+        $report->update([
+            'date'  => $request->date,
+            'shift' => $request->shift ?? $report->shift,
+        ]);
 
         // Hapus semua data lama kecuali dokumentasi (dihandle terpisah)
         foreach ($report->details as $oldDetail) {
@@ -796,7 +831,7 @@ public function exportPdf($uuid, $detail_uuid)
                 'source_uuid'              => $src['source_uuid'],
                 'time'                     => $detail['time'],
                 'machine'                  => $detail['machine'] ?? null,
-                'gramase'                  => $detail['gramase'] ?? null,
+                'gramase' => $src['gramase'] ?? $this->numericOrNull($detail['gramase'] ?? null),
                 'weight_standard'          => $detail['weight_standard'] ?? null,
                 'weight_status'            => $detail['weight_status'] ?? null,
                 'weight_corrective_action' => $detail['weight_corrective_action'] ?? null,
@@ -810,6 +845,26 @@ public function exportPdf($uuid, $detail_uuid)
                 'fla_corrective_action'    => $detail['fla_corrective_action'] ?? null,
                 'fla_notes'                => $detail['fla_notes'] ?? null,
             ]);
+
+            if (!$report->is_audit && in_array($detailModel->uuid, $oldUuids, true)) {
+                $smokeQuery = DetailSmokeHouse::usingSource('stuffer', [$detailModel->uuid]);
+                $smokeUuids = (clone $smokeQuery)->pluck('uuid')->all();
+
+                $data = ['gramase' => $detailModel->gramase];
+                if ($detailModel->production_code !== null) {
+                    $data['production_code'] = $detailModel->production_code;
+                }
+                $smokeQuery->update($data);
+
+                if ($smokeUuids) {
+                    $pack = DetailPackagingVerif::usingSource('smoke_house', $smokeUuids);
+                    $packUuids = (clone $pack)->pluck('uuid')->all();
+                    $pack->update(['gramase' => $detailModel->gramase]);
+
+                    DetailMdProduct::usingSource('packaging_verif', $packUuids)
+                        ->update(['gramase' => $detailModel->gramase]);
+                }
+            }
 
             // Machine-specific table
             $machineData = [

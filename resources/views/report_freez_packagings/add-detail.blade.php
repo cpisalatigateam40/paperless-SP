@@ -16,6 +16,12 @@
             <form id="reportFreezPackagingForm" action="{{ route('report_freez_packagings.store-detail', $report->uuid) }}" method="POST" enctype="multipart/form-data">
                 @csrf
 
+                @if($errors->any() || session('error'))
+                    <div class="alert alert-danger">{{ session('error') ?? $errors->first() }}</div>
+                @endif
+
+                <input type="hidden" name="date" value="{{ \Carbon\Carbon::parse($report->date)->toDateString() }}">
+
                 <h5 class="mt-3 mb-4">Detail Produk</h5>
                 <div id="detail-container"></div>
 
@@ -69,12 +75,15 @@ function addDetailRow() {
         </div>
         <div class="col-md-6 mb-3">
             <label class="form-label">Gramase</label>
-            <input type="number" step="0.01" name="details[${index}][gramase]" class="form-control"
-                placeholder="Masukkan gramase" required>
+            <select name="details[${index}][gramase]" class="form-control gramase-select" required>
+                <option value=""></option>
+            </select>
         </div>
         <div class="col-md-6 mb-3">
             <label>Kode Produksi</label>
-            <select name="details[${index}][production_code]" class="form-control production-code"></select>
+            <select name="details[${index}][production_code]" class="form-control production-code">
+                <option value=""></option>
+            </select>
         </div>
         <div class="col-md-6 mb-3">
             <label>Best Before</label>
@@ -320,9 +329,6 @@ function updateBestBefore(select) {
     const row = select.closest('.detail-row');
     if (!row) return;
 
-    const codeInput = row.querySelector('.production-code');
-    if (codeInput && codeInput.value.trim() !== '') return;
-
     const option = select.options[select.selectedIndex];
     const shelfLife = parseInt(option.getAttribute('data-shelf-life'));
     const createdAt = option.getAttribute('data-created-at');
@@ -448,42 +454,123 @@ function calculateExpirationDate(batchCode, expirationMonths) {
     };
 }
 
-function initCodeSelect($el) {
-    $el.append(new Option('', '', true, true));
-    $el.select2({ tags: true, allowClear: true, width: '100%', placeholder: 'Pilih / ketik kode produksi' });
+const PFX = 'md_product:';
+const isLinked = v => !!v && v.startsWith(PFX);
+const field = (i, n) => $(`[name="details[${i}][${n}]"]`);
+const rowIndex = el => el.name.match(/details\[(\d+)\]/)[1];
+const hasOption = ($s, v) => $s.find('option').filter((i, o) => o.value === v).length > 0;
+
+function setSelect($s, value, text) {
+    if (value && !hasOption($s, value)) $s.append(new Option(text || value, value));
+    $s.val(value).trigger('change.select2');
 }
 
-function loadCodes(index) {
-    const $product = $(`select[name="details[${index}][product_uuid]"]`);
-    const $code = $(`select[name="details[${index}][production_code]"]`);
+function initCodeSelect($code) {
+    $code.select2({ tags: true, allowClear: true, width: '100%', placeholder: 'Pilih / ketik kode produksi' });
+    field(rowIndex($code[0]), 'gramase').select2({
+        tags: true, allowClear: true, width: '100%', placeholder: 'Gramase (gr)',
+        createTag: p => {
+            const t = $.trim(p.term);
+            return /^\d+(\.\d+)?$/.test(t) ? { id: t, text: t } : null;
+        }
+    });
+}
+
+function fillBestBefore($code) {
+    const match = $code.find(':selected').text().match(/[A-Z]{2}\d{2}/i);
+    const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
+    $code.closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
+}
+
+function pairSelects(i, from) {
+    const $code = field(i, 'production_code');
+    const $gram = field(i, 'gramase');
+    const $me = from === 'code' ? $code : $gram;
+    const $other = from === 'code' ? $gram : $code;
+    const me = $me.val() || '';
+    const other = $other.val() || '';
+
+    if (isLinked(me)) {
+        if (hasOption($other, me)) setSelect($other, me);
+        else if (isLinked(other)) setSelect($other, '');
+    } else if (isLinked(other)) {
+        if (from === 'gram') {
+            const text = ($code.data('src') || {})[other] || $code.find(':selected').text();
+            setSelect($code, text, text);
+        } else {
+            setSelect($gram, '');
+        }
+    }
+}
+
+function loadCodes(i, keep) {
+    const $product = field(i, 'product_uuid');
+    const $code = field(i, 'production_code');
+    const $gram = field(i, 'gramase');
     const productUuid = $product.val();
 
-    $code.empty().append(new Option('', '')).val('').trigger('change.select2');
-    if (!productUuid) return;
+    const pick = $s => keep
+        ? { v: $s.val() || '', t: $s.find(':selected').text() }
+        : { v: '', t: '' };
+    const kCode = pick($code);
+    const kGram = pick($gram);
+
+    const token = Symbol();
+    $code.data('token', token);
+
+    const render = rows => {
+        if ($code.data('token') !== token) return;
+        const src = {};
+        $code.empty().append(new Option('', ''));
+        $gram.empty().append(new Option('', ''));
+        rows.forEach(r => {
+            src[r.value] = r.text;
+            $code.append(new Option(r.text, r.value));
+            if (r.gramase !== null) $gram.append(new Option(`${r.gramase} gr — ${r.text}`, r.value));
+        });
+        $code.data('src', src);
+        setSelect($code, kCode.v, kCode.t);
+        setSelect($gram, kGram.v, kGram.t);
+
+        if (!keep && rows.length === 1) {
+            setSelect($code, rows[0].value);
+            pairSelects(i, 'code');
+            fillBestBefore($code);
+        }
+    };
+
+    if (!productUuid || productUuid === 'test-pieces') { render([]); return; }
+    if (!keep) render([]);
 
     $.get(@json(route('report_freez_packagings.prod_code_options')), {
         product_uuid: productUuid,
         date: $('input[name="date"]').val()
-    }, function (rows) {
-        if ($product.val() !== productUuid) return;
-        rows.forEach(r => $code.append(new Option(r.text, r.value, false, false)));
-    });
+    }).done(render).fail(() => render([]));
 }
 
-const indexOf = el => el.name.match(/details\[(\d+)\]/)[1];
+$(function () {
+    $('select.production-code').each(function () { initCodeSelect($(this)); });
+});
 
 $(document).on('change', 'select[name$="[product_uuid]"]', function () {
-    loadCodes(indexOf(this));
+    loadCodes(rowIndex(this), false);
 });
 
 $('input[name="date"]').on('change', function () {
-    $('select[name$="[product_uuid]"]').each(function () { loadCodes(indexOf(this)); });
+    $('select[name$="[product_uuid]"]').each(function () { loadCodes(rowIndex(this), true); });
 });
 
 $(document).on('change', 'select.production-code', function () {
-    const match = $(this).find(':selected').text().match(/[A-Z]{2}\d{2}/i);
-    const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
-    $(this).closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
+    pairSelects(rowIndex(this), 'code');
+    fillBestBefore($(this));
+});
+
+$(document).on('change', 'select.gramase-select', function () {
+    const i = rowIndex(this);
+    const $code = field(i, 'production_code');
+    const before = $code.find(':selected').text();
+    pairSelects(i, 'gram');
+    if ($code.find(':selected').text() !== before) fillBestBefore($code);
 });
 
 // ===== Compress & Validasi Upload File =====

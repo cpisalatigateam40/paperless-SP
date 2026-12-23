@@ -74,18 +74,23 @@
                             @endforeach
                         </select>
                     </div>
+                    @php
+                        $linked = $d->source_type && $d->source_uuid;
+                        $savedCode = $linked ? $d->source_type . ':' . $d->source_uuid : $d->production_code;
+                        $gramText = $d->gramase !== null
+                            ? (float) $d->gramase . ($linked ? ' gr — ' . $d->production_code : '')
+                            : '';
+                    @endphp
                     <div class="col-md-6">
                         <label>Gramase (gr)</label>
-                        <input type="number" step="0.01" name="details[{{ $idx }}][gramase]" class="form-control"
-                            value="{{ $d->gramase }}" placeholder="mis: 205">
+                        <select name="details[{{ $idx }}][gramase]" class="form-control gramase-select"
+                                data-selected="{{ $linked ? $savedCode : ($d->gramase !== null ? (float) $d->gramase : '') }}"
+                                data-selected-text="{{ $gramText }}">
+                            <option></option>
+                        </select>
                     </div>
                     <div class="col-md-6 mb-3">
                         <label>Kode Produksi</label>
-                        @php
-                            $savedCode = ($d->source_type && $d->source_uuid)
-                                ? $d->source_type . ':' . $d->source_uuid
-                                : $d->production_code;
-                        @endphp
                         <select name="details[{{ $idx }}][production_code]" class="form-control prod-code-select"
                                 data-selected="{{ $savedCode }}"
                                 data-selected-text="{{ $d->production_code }}">
@@ -393,40 +398,100 @@
 
 const prodCodeUrl = @json(route('report_weight_stuffers.getProdCodeOptions'));
 
+const PFX = 'process_prod:';
+const isLinked = v => !!v && v.startsWith(PFX);
+
+function setValue(sel, value, text) {
+    if (value && ![...sel.options].some(o => o.value === value)) {
+        sel.add(new Option(text || value, value));
+    }
+    $(sel).val(value).trigger('change.select2');
+}
+
+// kode produksi dan gramase berpasangan: pilih salah satu, pasangannya ikut
+function pairSelects(card, from) {
+    if (card._pairing) return;
+    card._pairing = true;
+
+    const codeSel = card.querySelector('.prod-code-select');
+    const gramSel = card.querySelector('.gramase-select');
+    const me    = from === 'code' ? codeSel : gramSel;
+    const other = from === 'code' ? gramSel : codeSel;
+
+    if (isLinked(me.value)) {
+        if ([...other.options].some(o => o.value === me.value)) {
+            setValue(other, me.value);
+        } else if (isLinked(other.value)) {
+            setValue(other, '');                 // sumber tanpa gramase
+        }
+    } else if (isLinked(other.value)) {
+        if (from === 'gram') {
+            // gramase diketik manual: kode jadi manual, teks kodenya dipertahankan
+            const meta = (card._src || {})[other.value];
+            const t = meta ? meta.text : (other.selectedOptions[0] ? other.selectedOptions[0].text : '');
+            setValue(other, t, t);
+        } else {
+            setValue(other, '');                 // kode manual: gramase ter-link dikosongkan
+        }
+    }
+
+    card._pairing = false;
+}
+
 // mode: 'initial' (pakai nilai tersimpan) | 'keep' (pertahankan pilihan sekarang) | 'reset' (produk diganti)
-function loadProdCodes(codeSel, mode) {
-    const card       = codeSel.closest('.card');
+function loadProdCodes(card, mode) {
     const productSel = card.querySelector('.select2-product');
+    const codeSel    = card.querySelector('.prod-code-select');
+    const gramSel    = card.querySelector('.gramase-select');
     const date       = document.querySelector('input[name="date"]').value;
 
-    let keepVal = '', keepText = '';
-    if (mode === 'initial') {
-        keepVal  = codeSel.dataset.selected || '';
-        keepText = codeSel.dataset.selectedText || '';
-    } else if (mode === 'keep') {
-        keepVal  = codeSel.value;
-        keepText = codeSel.selectedOptions[0] ? codeSel.selectedOptions[0].text : '';
-    }
+    const pick = function (sel) {
+        if (mode === 'initial') return { v: sel.dataset.selected || '', t: sel.dataset.selectedText || '' };
+        if (mode === 'keep')    return { v: sel.value, t: sel.selectedOptions[0] ? sel.selectedOptions[0].text : '' };
+        return { v: '', t: '' };
+    };
+    const kCode = pick(codeSel);
+    const kGram = pick(gramSel);
 
     // abaikan respons lama bila produk diganti cepat-cepatan
     const token = codeSel._token = Symbol();
 
-    const render = function (opts) {
-        if ($(codeSel).data('select2')) $(codeSel).select2('destroy');
-        codeSel.innerHTML = '<option></option>';
-        opts.forEach(function (o) { codeSel.add(new Option(o.text, o.value)); });
+    const restore = function (sel, k) {
+        if (!k.v) return;
+        if (![...sel.options].some(o => o.value === k.v)) sel.add(new Option(k.t || k.v, k.v));
+        sel.value = k.v;
+    };
 
-        if (keepVal) {
-            // pilihan tersimpan dipertahankan walau tidak ada di hasil lookup
-            if (![...codeSel.options].some(function (o) { return o.value === keepVal; })) {
-                codeSel.add(new Option(keepText || keepVal, keepVal));
+    const render = function (opts) {
+        [codeSel, gramSel].forEach(function (s) {
+            if ($(s).data('select2')) $(s).select2('destroy');
+            s.innerHTML = '<option></option>';
+        });
+
+        card._src = {};
+        opts.forEach(function (o) {
+            codeSel.add(new Option(o.text, o.value));
+            if (o.gramase !== null && o.gramase !== undefined) {
+                gramSel.add(new Option(o.gramase + ' gr — ' + o.text, o.value));
             }
-            codeSel.value = keepVal;
-        } else if (mode === 'reset' && opts.length === 1) {
-            codeSel.value = opts[0].value;   // produk baru dengan satu kode: pilih otomatis
-        }
+            card._src[o.value] = o;
+        });
+
+        restore(codeSel, kCode);
+        restore(gramSel, kGram);
+        if (mode === 'reset' && opts.length === 1) codeSel.value = opts[0].value;   // satu kode: pilih otomatis
 
         $(codeSel).select2({ width: '100%', tags: true, placeholder: 'Kode Produksi', allowClear: true });
+
+        $(gramSel).select2({
+            width: '100%', tags: true, placeholder: 'Gramase (gr)', allowClear: true,
+            createTag: function (params) {
+                const term = params.term.trim();
+                return /^\d+(\.\d+)?$/.test(term) ? { id: term, text: term } : null;
+            }
+        });
+
+        if (mode === 'reset') pairSelects(card, 'code');
     };
 
     if (!productSel.value) { render([]); return; }
@@ -441,17 +506,25 @@ function loadProdCodes(codeSel, mode) {
 }
 
 // render awal tiap baris
-document.querySelectorAll('.prod-code-select').forEach(function (sel) { loadProdCodes(sel, 'initial'); });
+document.querySelectorAll('.prod-code-select').forEach(function (sel) {
+    loadProdCodes(sel.closest('.card'), 'initial');
+});
 
-// produk di sebuah baris diganti -> kosongkan dan muat ulang kode baris itu saja
+// produk di sebuah baris diganti -> kosongkan dan muat ulang baris itu saja
 $('.select2-product').on('change', function () {
-    loadProdCodes(this.closest('.card').querySelector('.prod-code-select'), 'reset');
+    loadProdCodes(this.closest('.card'), 'reset');
 });
 
 // tanggal laporan diganti -> muat ulang semua baris, pilihan dipertahankan
 $('input[name="date"]').on('change', function () {
-    document.querySelectorAll('.prod-code-select').forEach(function (sel) { loadProdCodes(sel, 'keep'); });
+    document.querySelectorAll('.prod-code-select').forEach(function (sel) {
+        loadProdCodes(sel.closest('.card'), 'keep');
+    });
 });
+
+// pasangan kode produksi <-> gramase
+$(document).on('change', '.prod-code-select', function () { pairSelects(this.closest('.card'), 'code'); });
+$(document).on('change', '.gramase-select',   function () { pairSelects(this.closest('.card'), 'gram'); });
 
 // ---------------------------------------------------------------
 // Tambah input dinamis per detail

@@ -13,6 +13,9 @@ use App\Models\DetailSmokeHouseReworkStep;
 use App\Models\DetailSmokeHouseSensory;
 use App\Models\MasterSmokeHouse;
 use App\Models\MasterSmokeHouseStep;
+use App\Models\DetailMdProduct;
+use App\Models\DetailPackagingVerif;
+use App\Models\TofuProductInfo;
 use App\Models\DetailWeightStuffer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -207,7 +210,7 @@ class ReportSmokeHouseController extends Controller
             'details.*.product_uuid' => 'required|exists:products,uuid',
             'details.*.machine_name' => 'required|string',
             'details.*.production_code' => 'required|string',
-            'details.*.gramase' => 'nullable|numeric',
+            'details.*.gramase' => 'nullable|string',
             'details.*.smoke_house_no' => 'nullable|integer',
             'details.*.trolley_count' => 'nullable|integer',
             'details.*.stick_count' => 'nullable|integer',
@@ -285,7 +288,7 @@ class ReportSmokeHouseController extends Controller
                     'production_code' => $src['prod_code'],
                     'source_type'     => $src['source_type'],
                     'source_uuid'     => $src['source_uuid'],
-                    'gramase' => $detailData['gramase'] ?? null,
+                    'gramase' => $src['gramase'] ?? $this->numericOrNull($detailData['gramase'] ?? null),
                     'smoke_house_no' => $detailData['smoke_house_no'],
                     'trolley_count' => $detailData['trolley_count'],
                     'stick_count' => $detailData['stick_count'],
@@ -394,14 +397,18 @@ class ReportSmokeHouseController extends Controller
         return response()->json(
             $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
                 ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
-                ->map(fn ($d) => ['value' => 'stuffer:' . $d->uuid, 'text' => $d->production_code])
+                ->map(fn ($d) => [
+                    'value'   => 'stuffer:' . $d->uuid,
+                    'text'    => $d->production_code,
+                    'gramase' => $d->gramase !== null ? (float) $d->gramase : null,
+                ])
                 ->values()
         );
     }
 
     private function resolveProdCode(?string $raw, ?string $productUuid): array
     {
-        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $none   = ['prod_code' => null, 'gramase' => null, 'source_type' => null, 'source_uuid' => null];
         $raw    = trim((string) $raw);
         $prefix = 'stuffer:';
 
@@ -413,15 +420,27 @@ class ReportSmokeHouseController extends Controller
                 ->whereHas('report', fn ($q) => $q->where('is_audit', false))
                 ->first();
 
+            // produk di baris QM 09 harus sama dengan produk di QM 06
             $name = fn ($v) => mb_strtolower(trim((string) $v));
             $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
 
             return ($src && $name($src->product?->product_name) === $name($rowProduct))
-                ? ['prod_code' => $src->production_code, 'source_type' => 'stuffer', 'source_uuid' => $src->uuid]
+                ? [
+                    'prod_code'   => $src->production_code,
+                    'gramase'     => $src->gramase,
+                    'source_type' => 'stuffer',
+                    'source_uuid' => $src->uuid,
+                ]
                 : $none;
         }
 
-        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null]; // ketik manual
+        return ['prod_code' => $raw, 'gramase' => null, 'source_type' => null, 'source_uuid' => null]; // ketik manual
+    }
+
+    private function numericOrNull($v)
+    {
+        $v = trim((string) $v);
+        return is_numeric($v) ? $v : null;
     }
 
     public function edit($uuid)
@@ -459,7 +478,7 @@ class ReportSmokeHouseController extends Controller
             'details.*.product_uuid' => 'required|exists:products,uuid',
             'details.*.machine_name' => 'required|string',
             'details.*.production_code' => 'required|string',
-            'details.*.gramase' => 'nullable|numeric',
+            'details.*.gramase' => 'nullable|string',
             'details.*.smoke_house_no' => 'nullable|integer',
             'details.*.trolley_count' => 'nullable|integer',
             'details.*.stick_count' => 'nullable|integer',
@@ -516,6 +535,23 @@ class ReportSmokeHouseController extends Controller
         if (!$report->is_audit) {
             $this->abortIfUsedInPackaging($removedUuids);
             $this->abortIfUsedInTofu($removedUuids);
+
+            $oldDetails = $report->details->keyBy('uuid');
+            $names = Product::whereIn('uuid', collect($validated['details'])->pluck('product_uuid'))
+                ->pluck('product_name', 'uuid');
+            $norm = fn ($v) => mb_strtolower(trim((string) $v));
+
+            $changed = collect($validated['details'])
+                ->filter(fn ($d) => $oldDetails->has($d['uuid'] ?? '')
+                    && $norm($oldDetails[$d['uuid']]->product?->product_name) !== $norm($names[$d['product_uuid']] ?? null))
+                ->pluck('uuid')->all();
+
+            if ($changed && (DetailPackagingVerif::usingSource('smoke_house', $changed)->exists()
+                || TofuProductInfo::usingSource('smoke_house', $changed)->exists())) {
+                throw ValidationException::withMessages([
+                    'details' => 'Produk tidak bisa diubah karena baris ini sudah dipakai di QM 14 / QM 17.',
+                ]);
+            }
         }
 
         $sources = [];
@@ -574,7 +610,7 @@ class ReportSmokeHouseController extends Controller
                     'production_code' => $sources[$i]['prod_code'],
                     'source_type'     => $sources[$i]['source_type'],
                     'source_uuid'     => $sources[$i]['source_uuid'],
-                    'gramase' => $detailData['gramase'] ?? null,
+                    'gramase' => $sources[$i]['gramase'] ?? $this->numericOrNull($detailData['gramase'] ?? null),
                     'smoke_house_no' => $detailData['smoke_house_no'],
                     'trolley_count' => $detailData['trolley_count'],
                     'stick_count' => $detailData['stick_count'],
@@ -582,6 +618,15 @@ class ReportSmokeHouseController extends Controller
                     'end_process' => $detailData['end_process'] ?? null,
                     'cooling_finish' => $detailData['cooling_finish'] ?? null,
                 ]);
+
+                if (!$report->is_audit && in_array($detail->uuid, $oldUuids, true)) {
+                    $pack = DetailPackagingVerif::usingSource('smoke_house', [$detail->uuid]);
+                    $packUuids = (clone $pack)->pluck('uuid')->all();
+                    $pack->update(['gramase' => $detail->gramase]);
+
+                    DetailMdProduct::usingSource('packaging_verif', $packUuids)
+                        ->update(['gramase' => $detail->gramase]);
+                }
 
                 foreach ($detailData['steps'] ?? [] as $step) {
 

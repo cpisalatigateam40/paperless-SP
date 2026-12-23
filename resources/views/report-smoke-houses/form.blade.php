@@ -1,4 +1,7 @@
 <div class="card-body">
+    @if($errors->any() || session('error'))
+    <div class="alert alert-danger">{{ session('error') ?? $errors->first() }}</div>
+    @endif
 
     {{-- Header Report --}}
     <div class="row">

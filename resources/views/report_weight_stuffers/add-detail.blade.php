@@ -54,7 +54,9 @@
                     </div>
                     <div class="col-md-6">
                         <label>Gramase (gr)</label>
-                        <input type="number" step="0.01" name="details[0][gramase]" class="form-control" placeholder="mis: 205">
+                        <select name="details[0][gramase]" class="form-control gramase-select">
+                            <option></option>
+                        </select>
                     </div>
                     <div class="col-md-6 mb-3">
                         <label>Kode Produksi</label>
@@ -279,26 +281,84 @@
 const prodCodeUrl = @json(route('report_weight_stuffers.getProdCodeOptions'));
 const reportDate  = @json(\Carbon\Carbon::parse($report->date)->toDateString());
 
-function loadProdCodes() {
-    const productSel = document.querySelector('.select2-product');
-    const codeSel    = document.querySelector('.prod-code-select');
+const PFX = 'process_prod:';
+const isLinked = v => !!v && v.startsWith(PFX);
 
+const productSel = document.querySelector('.select2-product');
+const codeSel    = document.querySelector('.prod-code-select');
+const gramSel    = document.querySelector('.gramase-select');
+
+let srcByValue = {};
+let pairing = false;
+
+function setValue(sel, value, text) {
+    if (value && ![...sel.options].some(o => o.value === value)) {
+        sel.add(new Option(text || value, value));
+    }
+    $(sel).val(value).trigger('change.select2');
+}
+
+// kode produksi dan gramase berpasangan: pilih salah satu, pasangannya ikut
+function pairSelects(from) {
+    if (pairing) return;
+    pairing = true;
+
+    const me    = from === 'code' ? codeSel : gramSel;
+    const other = from === 'code' ? gramSel : codeSel;
+
+    if (isLinked(me.value)) {
+        if ([...other.options].some(o => o.value === me.value)) {
+            setValue(other, me.value);
+        } else if (isLinked(other.value)) {
+            setValue(other, '');                 // sumber tanpa gramase
+        }
+    } else if (isLinked(other.value)) {
+        if (from === 'gram') {
+            // gramase diketik manual: kode jadi manual, teks kodenya dipertahankan
+            const meta = srcByValue[other.value];
+            setValue(other, meta ? meta.text : '', meta ? meta.text : '');
+        } else {
+            setValue(other, '');                 // kode manual: gramase ter-link dikosongkan
+        }
+    }
+
+    pairing = false;
+}
+
+function loadProdCodes() {
     // abaikan respons lama bila produk diganti cepat-cepatan
     const token = codeSel._token = Symbol();
 
     const render = function (opts) {
-        if ($(codeSel).data('select2')) $(codeSel).select2('destroy');
-        codeSel.innerHTML = '<option></option>';
-        opts.forEach(function (o) { codeSel.add(new Option(o.text, o.value)); });
+        [codeSel, gramSel].forEach(function (s) {
+            if ($(s).data('select2')) $(s).select2('destroy');
+            s.innerHTML = '<option></option>';
+        });
+
+        srcByValue = {};
+        opts.forEach(function (o) {
+            codeSel.add(new Option(o.text, o.value));
+            if (o.gramase !== null && o.gramase !== undefined) {
+                gramSel.add(new Option(o.gramase + ' gr — ' + o.text, o.value));
+            }
+            srcByValue[o.value] = o;
+        });
 
         if (opts.length === 1) codeSel.value = opts[0].value;   // hanya satu kode: pilih otomatis
 
         $(codeSel).select2({
-            width: '100%',
-            tags: true,
-            placeholder: 'Kode Produksi',
-            allowClear: true
+            width: '100%', tags: true, placeholder: 'Kode Produksi', allowClear: true
         });
+
+        $(gramSel).select2({
+            width: '100%', tags: true, placeholder: 'Gramase (gr)', allowClear: true,
+            createTag: function (params) {
+                const term = params.term.trim();
+                return /^\d+(\.\d+)?$/.test(term) ? { id: term, text: term } : null;
+            }
+        });
+
+        pairSelects('code');
     };
 
     if (!productSel.value) { render([]); return; }
@@ -312,8 +372,12 @@ function loadProdCodes() {
         .catch(function (err) { console.error(err); if (codeSel._token === token) render([]); });
 }
 
-// produk diganti -> muat ulang kode produksi
+// produk diganti -> muat ulang kode produksi dan gramase
 $('.select2-product').on('change', loadProdCodes);
+
+// pasangan kode produksi <-> gramase
+$(codeSel).on('change', function () { pairSelects('code'); });
+$(gramSel).on('change', function () { pairSelects('gram'); });
 
 // render awal (mengaktifkan Select2 mode tags walau produk belum dipilih)
 loadProdCodes();

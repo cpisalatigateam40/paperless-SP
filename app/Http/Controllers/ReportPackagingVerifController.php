@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use App\Models\ReportPackagingVerif;
 use App\Models\DetailPackagingVerif;
 use App\Models\DetailBoilingTank;
+use App\Models\DetailMdProduct;
 use App\Models\DetailSmokeHouse;
 use App\Models\Area;
 use App\Models\ChecklistPackagingDetail;
@@ -960,6 +961,22 @@ class ReportPackagingVerifController extends Controller
         // TODO: aktifkan setelah QM 15 terlink
         if (!$report->is_audit) {
             $this->abortIfUsedInMetalDetector(array_values(array_diff($oldUuids, $keptUuids)));
+
+            $oldDetails = $report->details->keyBy('uuid');
+            $names = Product::whereIn('uuid', collect($details)->pluck('product_uuid'))
+                ->pluck('product_name', 'uuid');
+            $norm = fn ($v) => mb_strtolower(trim((string) $v));
+
+            $changed = collect($details)
+                ->filter(fn ($d) => $oldDetails->has($d['uuid'] ?? '')
+                    && $norm($oldDetails[$d['uuid']]->product?->product_name) !== $norm($names[$d['product_uuid']] ?? null))
+                ->pluck('uuid')->all();
+
+            if ($changed && DetailMdProduct::usingSource('packaging_verif', $changed)->exists()) {
+                throw ValidationException::withMessages([
+                    'details' => 'Produk tidak bisa diubah karena baris ini sudah dipakai di QM 15.',
+                ]);
+            }
         }
 
         // Resolve gramase dulu, sebelum menyentuh data apa pun
@@ -1058,6 +1075,17 @@ class ReportPackagingVerifController extends Controller
                     'upload_ed'       => $uploadEd,
                     'upload_md_multi' => !empty($uploadMdMulti) ? json_encode($uploadMdMulti) : null,
                 ]);
+
+                if (!$report->is_audit && in_array($detailModel->uuid, $oldUuids, true)) {
+                    $data = array_filter([
+                        'production_code' => $detailModel->production_code,
+                        'gramase'         => $detailModel->gramase,
+                    ], fn ($v) => $v !== null && $v !== '');
+
+                    if ($data) {
+                        DetailMdProduct::usingSource('packaging_verif', [$detailModel->uuid])->update($data);
+                    }
+                }
 
                 // checklist seperti store()
                 $checklistData = $detail['checklist'];

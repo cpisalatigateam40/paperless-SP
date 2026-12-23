@@ -6,44 +6,107 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const routeProdCode = $container.data('route-prod-code');
 
-    function initProdCodeSelect($detail) {
-        const $sel = $detail.find('.prod-code-select');
-        if (!$sel.length || $sel.hasClass('select2-hidden-accessible')) return;
+    const PFX = 'stuffer:';
+    const isLinked = v => !!v && v.startsWith(PFX);
+    const hasOption = ($s, v) => $s.find('option').filter((i, o) => o.value === v).length > 0;
 
-        $sel.select2({
-            width: '100%',
-            tags: true,
-            allowClear: true,
+    function setSelect($s, value, text) {
+        if (value && !hasOption($s, value)) $s.append(new Option(text || value, value));
+        $s.val(value).trigger('change.select2'); // tidak memicu handler 'change'
+    }
+
+    function initProdCodeSelect($detail) {
+        $detail.find('.prod-code-select').not('.select2-hidden-accessible').select2({
+            width: '100%', tags: true, allowClear: true,
             placeholder: 'Pilih / ketik kode produksi',
             createTag: p => {
                 const t = $.trim(p.term).toUpperCase();
                 return t ? { id: t, text: t } : null;
             },
         });
-    }
-
-    function loadProdCodeOptions($detail) {
-        const $sel = $detail.find('.prod-code-select');
-        const productUuid = $detail.find('.product-select').val();
-        const current = $sel.val() || '';
-
-        if (!productUuid) {
-            $sel.empty().append(new Option('', '', false, false)).trigger('change');
-            return;
-        }
-
-        $.get(routeProdCode, { product_uuid: productUuid, date: $('input[name="date"]').val() }, function (rows) {
-            $sel.empty().append(new Option('', '', false, false));
-            rows.forEach(r => $sel.append(new Option(r.text, r.value, false, false)));
-
-            if (rows.some(r => r.value === current)) {
-                $sel.val(current);
-            } else if (current && !current.startsWith('stuffer:')) {
-                $sel.append(new Option(current, current, true, true)); // kode manual dipertahankan
-            }
-            $sel.trigger('change');
+        $detail.find('.gramase-select').not('.select2-hidden-accessible').select2({
+            width: '100%', tags: true, allowClear: true,
+            placeholder: 'Gramase (gr)',
+            createTag: p => {
+                const t = $.trim(p.term);
+                return /^\d+(\.\d+)?$/.test(t) ? { id: t, text: t } : null;
+            },
         });
     }
+
+    function pairSelects($detail, from) {
+        const $code = $detail.find('.prod-code-select');
+        const $gram = $detail.find('.gramase-select');
+        const $me = from === 'code' ? $code : $gram;
+        const $other = from === 'code' ? $gram : $code;
+        const me = $me.val() || '';
+        const other = $other.val() || '';
+
+        if (isLinked(me)) {
+            if (hasOption($other, me)) setSelect($other, me);
+            else if (isLinked(other)) setSelect($other, '');
+        } else if (isLinked(other)) {
+            if (from === 'gram') {
+                const text = ($detail.data('src') || {})[other] || $code.find(':selected').text();
+                setSelect($code, text, text); // kode jadi manual
+            } else {
+                setSelect($gram, '');
+            }
+        }
+    }
+
+    function loadProdCodeOptions($detail, keep) {
+        const $code = $detail.find('.prod-code-select');
+        const $gram = $detail.find('.gramase-select');
+        const productUuid = $detail.find('.product-select').val();
+
+        const pick = $s => keep
+            ? { v: $s.val() || '', t: $s.find(':selected').text() }
+            : { v: '', t: '' };
+        const kCode = pick($code);
+        const kGram = pick($gram);
+
+        const token = Symbol();
+        $detail.data('token', token);
+
+        const render = rows => {
+            if ($detail.data('token') !== token) return;
+            const src = {};
+            $code.empty().append(new Option('', ''));
+            $gram.empty().append(new Option('', ''));
+            rows.forEach(r => {
+                src[r.value] = r.text;
+                $code.append(new Option(r.text, r.value));
+                if (r.gramase !== null) $gram.append(new Option(`${r.gramase} gr — ${r.text}`, r.value));
+            });
+            $detail.data('src', src);
+
+            setSelect($code, kCode.v, kCode.t);
+            setSelect($gram, kGram.v, kGram.t);
+
+            if (!keep && rows.length === 1) {
+                setSelect($code, rows[0].value);
+                pairSelects($detail, 'code');
+            }
+        };
+
+        if (!productUuid) { render([]); return; }
+
+        $.get(routeProdCode, { product_uuid: productUuid, date: $('input[name="date"]').val() })
+            .done(render)
+            .fail(() => render([]));
+    }
+
+    $container.on('change', '.prod-code-select', function () {
+        pairSelects($(this).closest('.detail-item'), 'code');
+    });
+    $container.on('change', '.gramase-select', function () {
+        pairSelects($(this).closest('.detail-item'), 'gram');
+    });
+
+    $(document).on('change', 'input[name="date"]', function () {
+        $container.find('.detail-item').each(function () { loadProdCodeOptions($(this), true); });
+    });
 
     // tanggal berubah -> muat ulang opsi di semua blok
     $(document).on('change', 'input[name="date"]', function () {
@@ -102,6 +165,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const SHOWERING_PROCESS = 'Showering & Cooling Down';
 
         initProdCodeSelect($detail);
+        if ($product.val()) loadProdCodeOptions($detail, true);
 
         // --- pilih product -> load machine dari master ---
         $product.off('change').on('change', function () {
@@ -112,7 +176,7 @@ document.addEventListener('DOMContentLoaded', function () {
             $showeringBody.html('<tr><td colspan="9" class="text-center text-muted">Pilih product & machine</td></tr>');
             $masterUuidInput.val('');
 
-            loadProdCodeOptions($detail);
+            loadProdCodeOptions($detail, false);
 
             if (!productUuid) {
                 $machine.html('<option value="">Pilih Product dulu</option>');

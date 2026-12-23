@@ -20,6 +20,7 @@ use Maatwebsite\Excel\Facades\Excel;
 use Carbon\Carbon;
 use App\Traits\HasBulkApproval;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use App\Models\DocumentationFreezPackaging;
 use App\Traits\HasBulkPdfExport;
 use App\Traits\HasSortableReport;
@@ -259,7 +260,7 @@ class ReportFreezPackagingController extends Controller
                     'corrective_action' => $detail['corrective_action'] ?? null,
                     'verif_after' => $detail['verif_after'] ?? null,
                     'start_time' => $detail['start_time'] ?? null,
-                    'gramase' => $detail['gramase'] ?? null,
+                    'gramase' => $src['gramase'] ?? $this->numericOrNull($detail['gramase'] ?? null),
                     'release_status' => $detail['release_status'] ?? null,
                     'notes' => $detail['notes'] ?? null,
                 ]);
@@ -384,14 +385,18 @@ class ReportFreezPackagingController extends Controller
         return response()->json(
             $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
                 ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
-                ->map(fn ($d) => ['value' => 'md_product:' . $d->uuid, 'text' => $d->production_code])
+                ->map(fn ($d) => [
+                    'value'   => 'md_product:' . $d->uuid,
+                    'text'    => $d->production_code,
+                    'gramase' => is_numeric($d->gramase) ? (float) $d->gramase : null,
+                ])
                 ->values()
         );
     }
 
     private function resolveProdCode(?string $raw, ?string $productUuid): array
     {
-        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $none   = ['prod_code' => null, 'gramase' => null, 'source_type' => null, 'source_uuid' => null];
         $raw    = trim((string) $raw);
         $prefix = 'md_product:';
 
@@ -407,11 +412,22 @@ class ReportFreezPackagingController extends Controller
             $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
 
             return ($src && $name($src->product?->product_name) === $name($rowProduct))
-                ? ['prod_code' => $src->production_code, 'source_type' => 'md_product', 'source_uuid' => $src->uuid]
+                ? [
+                    'prod_code'   => $src->production_code,
+                    'gramase'     => $src->gramase,
+                    'source_type' => 'md_product',
+                    'source_uuid' => $src->uuid,
+                ]
                 : $none;
         }
 
-        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null];
+        return ['prod_code' => $raw, 'gramase' => null, 'source_type' => null, 'source_uuid' => null];
+    }
+
+    private function numericOrNull($v)
+    {
+        $v = trim((string) $v);
+        return is_numeric($v) ? $v : null;
     }
 
     public function destroy($uuid)
@@ -449,7 +465,7 @@ class ReportFreezPackagingController extends Controller
                 'end_time' => now()->setTimeFromTimeString($item['end_time']),
                 'corrective_action' => $item['corrective_action'],
                 'verif_after' => $item['verif_after'],
-                'gramase' => $item['gramase'] ?? null,
+                'gramase' => $src['gramase'] ?? $this->numericOrNull($detail['gramase'] ?? null),
                 'release_status' => $item['release_status'] ?? null,
                 'notes' => $item['notes'] ?? null,
             ]);
@@ -760,6 +776,11 @@ class ReportFreezPackagingController extends Controller
 
             $oldDetailUuid = $detail['uuid'] ?? null;
             $src = $this->resolveProdCode($detail['production_code'] ?? null, $detail['product_uuid'] ?? null);
+            if (trim((string) ($detail['production_code'] ?? '')) !== '' && $src['prod_code'] === null) {
+                throw ValidationException::withMessages([
+                    'details' => 'Kode produksi tidak valid / tidak sesuai dengan produk.',
+                ]);
+            }
 
                 $detailModel = $report->details()->create([
                     'uuid' => in_array($oldDetailUuid, $oldUuids, true) ? $oldDetailUuid : (string) Str::uuid(),
@@ -772,7 +793,7 @@ class ReportFreezPackagingController extends Controller
                     'end_time'          => $detail['end_time'] ?? null,
                     'corrective_action' => $detail['corrective_action'] ?? null,
                     'verif_after'       => $detail['verif_after'] ?? null,
-                    'gramase'           => $detail['gramase'] ?? null,
+                    'gramase' => $src['gramase'] ?? $this->numericOrNull($detail['gramase'] ?? null),
                     'release_status'    => $detail['release_status'] ?? null,
                     'notes'             => $detail['notes'] ?? null,
                 ]);

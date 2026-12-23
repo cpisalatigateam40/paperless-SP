@@ -204,7 +204,7 @@
                                             <tr>
                                                 <th class="text-start">Gramase</th>
                                                 @foreach ($details as $d)
-                                                    <th>{{ !empty($d->gramase) ? $d->gramase : ($d->product->nett_weight ?? '-') }} g</th>
+                                                    <th>{{ !empty($d->gramase) ? $d->gramase : '-' }} g</th>
                                                 @endforeach
                                             </tr>
                                             <tr>

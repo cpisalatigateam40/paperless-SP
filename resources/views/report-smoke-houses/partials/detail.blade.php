@@ -72,10 +72,20 @@ $showeringSteps = $isEdit ? $detail->steps->where('process_name', $SHOWERING_PRO
                 </select>
             </div>
 
+            @php
+                $linkedGram = $isEdit && $detail->source_type === 'stuffer' && $detail->gramase !== null;
+                $gramNum    = $isEdit && $detail->gramase !== null ? (float) $detail->gramase : '';
+                $gramValue  = old("details.$index.gramase", $linkedGram ? 'stuffer:' . $detail->source_uuid : $gramNum);
+                $gramText   = $linkedGram ? $gramNum . ' gr — ' . $detail->production_code : $gramValue;
+            @endphp
             <div class="col-md-6 mb-3">
-                <label class="form-label">Gramase</label>
-                <input type="number" step="0.01" class="form-control" name="details[{{ $index }}][gramase]"
-                    value="{{ old("details.$index.gramase",$detail->gramase ?? '') }}" placeholder="mis: 500">
+                <label class="form-label">Gramase (gr)</label>
+                <select class="form-select form-control gramase-select" name="details[{{ $index }}][gramase]">
+                    <option value=""></option>
+                    @if($gramValue !== '')
+                    <option value="{{ $gramValue }}" selected>{{ $gramText }}</option>
+                    @endif
+                </select>
             </div>
 
             <div class="col-md-6 mb-3">

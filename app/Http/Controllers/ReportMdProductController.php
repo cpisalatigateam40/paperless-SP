@@ -6,6 +6,7 @@ use App\Models\ReportMdProduct;
 use App\Models\DetailMdProduct;
 use App\Models\PositionMdProduct;
 use App\Models\DetailPackagingVerif;
+use App\Models\DetailFreezPackaging;
 use App\Models\Area;
 use App\Models\Product;
 use App\Models\MetalDetector;
@@ -26,6 +27,7 @@ use App\Traits\HasSortableReport;
 use App\Http\Controllers\Traits\HasAuditController;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Traits\HasExcelImport;
+use Illuminate\Validation\ValidationException;
 use App\Http\Controllers\Concerns\GuardsLinkedSources;
 
 
@@ -256,7 +258,7 @@ class ReportMdProductController extends Controller
                     'production_code' => $src['prod_code'],
                     'source_type'     => $src['source_type'],
                     'source_uuid'     => $src['source_uuid'],
-                    'gramase' => $detail['gramase'] ?? null,
+                    'gramase' => $src['gramase'] ?? $this->numericOrNull($detail['gramase'] ?? null),
                     'best_before' => $detail['best_before'] ?? null,
                     'time' => $detail['time'] ?? null,
                     'program_number' => $detail['program_number'] ?? null,
@@ -305,14 +307,18 @@ class ReportMdProductController extends Controller
         return response()->json(
             $rows->sortByDesc(fn ($d) => Carbon::parse($d->report->date))
                 ->unique(fn ($d) => mb_strtoupper(trim($d->production_code)))
-                ->map(fn ($d) => ['value' => 'packaging_verif:' . $d->uuid, 'text' => $d->production_code])
+                ->map(fn ($d) => [
+                    'value'   => 'packaging_verif:' . $d->uuid,
+                    'text'    => $d->production_code,
+                    'gramase' => is_numeric($d->gramase) ? (float) $d->gramase : null,
+                ])
                 ->values()
         );
     }
 
     private function resolveProdCode(?string $raw, ?string $productUuid): array
     {
-        $none   = ['prod_code' => null, 'source_type' => null, 'source_uuid' => null];
+        $none   = ['prod_code' => null, 'gramase' => null, 'source_type' => null, 'source_uuid' => null];
         $raw    = trim((string) $raw);
         $prefix = 'packaging_verif:';
 
@@ -328,11 +334,22 @@ class ReportMdProductController extends Controller
             $rowProduct = Product::where('uuid', $productUuid)->value('product_name');
 
             return ($src && $name($src->product?->product_name) === $name($rowProduct))
-                ? ['prod_code' => $src->production_code, 'source_type' => 'packaging_verif', 'source_uuid' => $src->uuid]
+                ? [
+                    'prod_code'   => $src->production_code,
+                    'gramase'     => $src->gramase,
+                    'source_type' => 'packaging_verif',
+                    'source_uuid' => $src->uuid,
+                ]
                 : $none;
         }
 
-        return ['prod_code' => $raw, 'source_type' => null, 'source_uuid' => null]; // ketik manual
+        return ['prod_code' => $raw, 'gramase' => null, 'source_type' => null, 'source_uuid' => null];
+    }
+
+    private function numericOrNull($v)
+    {
+        $v = trim((string) $v);
+        return is_numeric($v) ? $v : null;
     }
 
     public function destroy($uuid)
@@ -379,7 +396,7 @@ class ReportMdProductController extends Controller
                     'production_code' => $src['prod_code'],
                     'source_type'     => $src['source_type'],
                     'source_uuid'     => $src['source_uuid'],
-                    'gramase' => $detail['gramase'] ?? null,
+                    'gramase' => $src['gramase'] ?? $this->numericOrNull($detail['gramase'] ?? null),
                     'best_before' => $detail['best_before'] ?? null,
                     'time' => $detail['time'] ?? null,
                     'program_number' => $detail['program_number'] ?? null,
@@ -507,6 +524,23 @@ class ReportMdProductController extends Controller
             // TODO: aktifkan bersama guard di destroy
             if (!$report->is_audit) {
                 $this->abortIfUsedInFreezing($oldDetailUuids->diff($keptUuids)->values()->all());
+
+                $oldDetails = DetailMdProduct::with('product')
+                    ->where('report_uuid', $report->uuid)->get()->keyBy('uuid');
+                $names = Product::whereIn('uuid', collect($request->input('details', []))->pluck('product_uuid')->filter())
+                    ->pluck('product_name', 'uuid');
+                $norm = fn ($v) => mb_strtolower(trim((string) $v));
+
+                $changed = collect($request->input('details', []))
+                    ->filter(fn ($d) => $oldDetails->has($d['uuid'] ?? '')
+                        && $norm($oldDetails[$d['uuid']]->product?->product_name) !== $norm($names[$d['product_uuid'] ?? ''] ?? null))
+                    ->pluck('uuid')->all();
+
+                if ($changed && DetailFreezPackaging::usingSource('md_product', $changed)->exists()) {
+                    throw ValidationException::withMessages([
+                        'details' => 'Produk tidak bisa diubah karena baris ini sudah dipakai di QM 20.',
+                    ]);
+                }
             }
 
             // Update header
@@ -526,6 +560,11 @@ class ReportMdProductController extends Controller
                     $detail['production_code'] ?? null,
                     $isTestPiece ? null : ($detail['product_uuid'] ?? null)
                 );
+                if (trim((string) ($detail['production_code'] ?? '')) !== '' && $src['prod_code'] === null) {
+                    throw ValidationException::withMessages([
+                        'details' => 'Kode produksi tidak valid / tidak sesuai dengan produk.',
+                    ]);
+                }
                 $detailModel = DetailMdProduct::create([
                     'uuid' => $oldDetailUuids->contains($detail['uuid'] ?? null) ? $detail['uuid'] : (string) Str::uuid(),
                     'report_uuid'       => $report->uuid,
@@ -534,7 +573,7 @@ class ReportMdProductController extends Controller
                     'production_code' => $src['prod_code'],
                     'source_type'     => $src['source_type'],
                     'source_uuid'     => $src['source_uuid'],
-                    'gramase'           => $detail['gramase'] ?? null,
+                    'gramase' => $src['gramase'] ?? $this->numericOrNull($detail['gramase'] ?? null),
                     'best_before'       => $detail['best_before'] ?? null,
                     'time'              => $detail['time'] ?? null,
                     'program_number'    => $detail['program_number'] ?? null,
@@ -543,6 +582,17 @@ class ReportMdProductController extends Controller
                     'status'            => isset($detail['status']) ? (bool) $detail['status'] : true,
                     'process_type'      => $detail['process_type'] ?? null,
                 ]);
+
+                if (!$report->is_audit && $oldDetailUuids->contains($detailModel->uuid)) {
+                    $data = array_filter([
+                        'production_code' => $detailModel->production_code,
+                        'gramase'         => $detailModel->gramase,
+                    ], fn ($v) => $v !== null && $v !== '');
+
+                    if ($data) {
+                        DetailFreezPackaging::usingSource('md_product', [$detailModel->uuid])->update($data);
+                    }
+                }
 
                 // Simpan ulang posisi
                 foreach (($detail['positions'] ?? []) as $position) {

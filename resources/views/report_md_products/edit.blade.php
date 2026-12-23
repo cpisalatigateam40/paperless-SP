@@ -76,12 +76,21 @@
 
                     <div class="mb-3">
                         <label class="form-label">Gramase</label>
-                        <input type="number" 
-                            step="0.01" 
-                            name="details[{{ $i }}][gramase]" 
-                            class="form-control"
-                            value="{{ $detail->gramase }}"
-                            placeholder="Masukkan gramase">
+                        @php
+                            $linked   = $detail->source_type === 'packaging_verif' && $detail->source && !$detail->source->report?->is_audit;
+                            $gramNum  = is_numeric($detail->gramase) ? (float) $detail->gramase : '';
+                            $gramVal  = $linked && $gramNum !== '' ? 'packaging_verif:' . $detail->source_uuid : $gramNum;
+                            $gramText = $linked && $gramNum !== '' ? $gramNum . ' gr — ' . $detail->production_code : $gramNum;
+                        @endphp
+                        <div class="mb-3">
+                            <label class="form-label">Gramase (gr)</label>
+                            <select name="details[{{ $i }}][gramase]" class="form-control gramase-select">
+                                <option value=""></option>
+                                @if ($gramVal !== '')
+                                    <option value="{{ $gramVal }}" selected>{{ $gramText }}</option>
+                                @endif
+                            </select>
+                        </div>
                     </div>
 
                     <div class="detail-row">
@@ -248,69 +257,133 @@ function calculateExpirationDate(batchCode, expirationMonths) {
     };
 }
 
-const indexOf = el => el.name.match(/details\[(\d+)\]/)[1];
+const getIndex = el => el.name.match(/details\[(\d+)\]/)[1];
+const PFX = 'packaging_verif:';
+const isLinked = v => !!v && v.startsWith(PFX);
+const field = (i, n) => $(`[name="details[${i}][${n}]"]`);
+const hasOption = ($s, v) => $s.find('option').filter((n, o) => o.value === v).length > 0;
 
-function initCodeSelect($el) {
-    $el.select2({
-        tags: true,
-        allowClear: true,
-        width: '100%',
-        placeholder: 'Pilih / ketik kode produksi'
+function setSelect($s, value, text) {
+    if (value && !hasOption($s, value)) $s.append(new Option(text || value, value));
+    $s.val(value).trigger('change.select2');
+}
+
+function initCodeSelect(i) {
+    field(i, 'production_code').select2({ tags: true, allowClear: true, width: '100%', placeholder: 'Pilih / ketik kode produksi' });
+    field(i, 'gramase').select2({
+        tags: true, allowClear: true, width: '100%', placeholder: 'Gramase (gr)',
+        createTag: p => {
+            const t = $.trim(p.term);
+            return /^\d+(\.\d+)?$/.test(t) ? { id: t, text: t } : null;
+        }
     });
 }
 
-function loadCodes(index) {
-    const $product = $(`select[name="details[${index}][product_uuid]"]`);
-    const $code = $(`select[name="details[${index}][production_code]"]`);
-    const productUuid = $product.val();
+function pairSelects(i, from) {
+    const $code = field(i, 'production_code');
+    const $gram = field(i, 'gramase');
+    const $me = from === 'code' ? $code : $gram;
+    const $other = from === 'code' ? $gram : $code;
+    const me = $me.val() || '';
+    const other = $other.val() || '';
 
-    // buang opsi lama, kecuali yang sedang terpilih dan opsi kosong
-    $code.find('option:not(:selected)').filter((i, o) => o.value !== '').remove();
+    if (isLinked(me)) {
+        if (hasOption($other, me)) setSelect($other, me);
+        else if (isLinked(other)) setSelect($other, '');
+    } else if (isLinked(other)) {
+        if (from === 'gram') {
+            const text = ($code.data('src') || {})[other] || $code.find(':selected').text();
+            setSelect($code, text, text);
+        } else {
+            setSelect($gram, '');
+        }
+    }
+}
 
-    if (!productUuid || productUuid === 'test-pieces') return;
+function fillBestBefore($code) {
+    const match = $code.find(':selected').text().match(/[A-Z]{2}\d{2}/i);
+    const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
+    $code.closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
+}
+
+function loadCodes(i, keep) {
+    const $code = field(i, 'production_code');
+    const $gram = field(i, 'gramase');
+    const productUuid = field(i, 'product_uuid').val();
+
+    const pick = $s => keep
+        ? { v: $s.val() || '', t: $s.find(':selected').text() }
+        : { v: '', t: '' };
+    const kCode = pick($code);
+    const kGram = pick($gram);
+
+    const token = Symbol();
+    $code.data('token', token);
+
+    const render = rows => {
+        if ($code.data('token') !== token) return;
+        const src = {};
+        $code.empty().append(new Option('', ''));
+        $gram.empty().append(new Option('', ''));
+        rows.forEach(r => {
+            // kode sama dengan yang tersimpan: pakai link tersimpan, jangan dobel
+            const value = isLinked(kCode.v) && r.text === kCode.t ? kCode.v : r.value;
+            src[value] = r.text;
+            $code.append(new Option(r.text, value));
+            if (r.gramase !== null) {
+                const label = value === kGram.v ? kGram.t : `${r.gramase} gr — ${r.text}`;
+                $gram.append(new Option(label, value));
+            }
+        });
+        $code.data('src', src);
+        setSelect($code, kCode.v, kCode.t);
+        setSelect($gram, kGram.v, kGram.t);
+
+        if (!keep && rows.length === 1) {
+            setSelect($code, rows[0].value);
+            pairSelects(i, 'code');
+            fillBestBefore($code);
+        }
+    };
+
+    if (!productUuid || productUuid === 'test-pieces') { render([]); return; }
+    if (!keep) render([]);
 
     $.get(@json(route('report_md_products.packaging_options')), {
         product_uuid: productUuid,
         date: $('input[name="date"]').val()
-    }, function (rows) {
-        // abaikan respons kalau produk sudah diganti
-        if ($product.val() !== productUuid) return;
-
-        const currentValue = String($code.val() || '');
-        const currentText = $code.find(':selected').text();
-        const linked = currentValue.startsWith('packaging_verif:');
-
-        rows.filter(r => r.value !== currentValue && !(linked && r.text === currentText))
-            .forEach(r => $code.append(new Option(r.text, r.value, false, false)));
-    });
+    }).done(render).fail(() => render([]));
 }
 
 $(function () {
     $('select.production-code').each(function () {
-        initCodeSelect($(this));
-        loadCodes(indexOf(this));
+        const i = getIndex(this);
+        initCodeSelect(i);
+        loadCodes(i, true);
     });
 });
 
-// ganti produk: kosongkan kode, muat opsi baru
 $(document).on('change', 'select[name$="[product_uuid]"]', function () {
-    const index = indexOf(this);
-    $(`select[name="details[${index}][production_code]"]`).val('').trigger('change');
-    loadCodes(index);
+    const i = getIndex(this);
+    field(i, 'production_code').val('').trigger('change');
+    loadCodes(i, false);
 });
 
-// ganti tanggal: muat ulang opsi semua baris
 $('input[name="date"]').on('change', function () {
-    $('select[name$="[product_uuid]"]').each(function () {
-        loadCodes(indexOf(this));
-    });
+    $('select[name$="[product_uuid]"]').each(function () { loadCodes(getIndex(this), true); });
 });
 
-// kode dipilih/diketik: hitung best before
 $(document).on('change', 'select.production-code', function () {
-    const match = $(this).find(':selected').text().match(/[A-Z]{2}\d{2}/i);
-    const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
-    $(this).closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
+    pairSelects(getIndex(this), 'code');
+    fillBestBefore($(this));
+});
+
+$(document).on('change', 'select.gramase-select', function () {
+    const i = getIndex(this);
+    const $code = field(i, 'production_code');
+    const before = $code.find(':selected').text();
+    pairSelects(i, 'gram');
+    if ($code.find(':selected').text() !== before) fillBestBefore($code);
 });
 
 // hapus baris detail
