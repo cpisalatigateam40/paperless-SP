@@ -11,6 +11,8 @@ use App\Models\DetailProcessProd;
 use App\Models\DetailPackagingVerif;
 use App\Models\ReportSiomay;
 use App\Models\Product;
+use App\Models\DetailMdProduct;
+use App\Models\DetailFreezPackaging;
 use App\Models\Area;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -379,7 +381,11 @@ class ReportSteamerCookingController extends Controller
                 ->sortByDesc('priority')
                 ->unique('key')
                 ->sortByDesc('date')
-                ->map(fn ($o) => ['value' => $o['type'] . ':' . $o['uuid'], 'text' => $o['code']])
+                ->map(fn ($o) => [
+                    'value'   => $o['type'] . ':' . $o['uuid'],
+                    'text'    => $o['code'],
+                    'gramase' => $o['gramase'],
+                ])
                 ->values()
         );
     }
@@ -393,6 +399,7 @@ class ReportSteamerCookingController extends Controller
             'key'      => mb_strtoupper(trim($model->production_code)),
             'priority' => self::SOURCE_PRIORITY[$type],
             'date'     => Carbon::parse($date)->toDateString(),
+            'gramase'  => is_numeric($model->gramase) ? (float) $model->gramase : null,
         ];
     }
 
@@ -525,13 +532,22 @@ class ReportSteamerCookingController extends Controller
                 'curve_url' => $validated['curve_url'] ?? null,
             ]);
 
-            if ($report_steamer_cooking->wasChanged('gramase')) {
-                DetailPackagingVerif::usingSource('steamer', $oldDetailUuids)
-                    ->update(['gramase' => $report_steamer_cooking->gramase]);
+            // gramase berubah -> teruskan ke QM 14, 15, 20
+            if (!$report_steamer_cooking->is_audit && $report_steamer_cooking->wasChanged('gramase')) {
+                $data = ['gramase' => $report_steamer_cooking->gramase];
+
+                $pack = DetailPackagingVerif::usingSource('steamer', $oldDetailUuids);
+                $packUuids = (clone $pack)->pluck('uuid')->all();
+                $pack->update($data);
+
+                $md = DetailMdProduct::usingSource('packaging_verif', $packUuids);
+                $mdUuids = (clone $md)->pluck('uuid')->all();
+                $md->update($data);
+
+                DetailFreezPackaging::usingSource('md_product', $mdUuids)->update($data);
             }
 
-            // Strategi replace-all: hapus batch lama (cascade ke detail & core temp), buat ulang.
-            // Konsisten dgn kebanyakan form kamu yg lain, kecuali kamu mau strategi UUID-matching seperti Startup Label.
+            // hapus batch lama (cascade ke detail & core temp), lalu buat ulang
             $report_steamer_cooking->batches()->delete();
 
             foreach ($validated['batches'] as $batchData) {
@@ -540,7 +556,7 @@ class ReportSteamerCookingController extends Controller
                         ? $batchData['uuid']
                         : (string) Str::uuid(),
                     'report_uuid' => $report_steamer_cooking->uuid,
-                    'steamer_number' => $batchData['steamer_number'],
+                    'steamer_number' => $batchData['steamer_number'] ?? null,
                     'trolley_count' => $batchData['trolley_count'] ?? null,
                     'tray_per_trolley' => $batchData['tray_per_trolley'] ?? null,
                     'start_time' => $batchData['start_time'] ?? null,
@@ -549,6 +565,11 @@ class ReportSteamerCookingController extends Controller
 
                 foreach ($batchData['details'] as $detailData) {
                     $src = $this->resolveProdCode($detailData['production_code'] ?? null, $validated['product_uuid']);
+
+                    if (trim((string) ($detailData['production_code'] ?? '')) !== '' && $src['prod_code'] === null) {
+                        throw new \Exception('Kode produksi tidak valid / tidak sesuai dengan produk.');
+                    }
+
                     $detail = SteamerCookingDetail::create([
                         'uuid' => in_array($detailData['uuid'] ?? null, $oldDetailUuids, true)
                             ? $detailData['uuid']
@@ -568,19 +589,17 @@ class ReportSteamerCookingController extends Controller
                         'sensory_tekstur' => $detailData['sensory_tekstur'] ?? null,
                     ]);
 
-                    if (!empty($detailData['core_temps'])) {
-                        foreach (array_values($detailData['core_temps']) as $i => $tempValue) {
-                            if ($tempValue === null || $tempValue === '') {
-                                continue;
-                            }
-
-                            SteamerCookingCoreTemp::create([
-                                'uuid' => Str::uuid(),
-                                'detail_uuid' => $detail->uuid,
-                                'sequence' => $i + 1,
-                                'temp_value' => $tempValue,
-                            ]);
+                    foreach (array_values($detailData['core_temps'] ?? []) as $i => $tempValue) {
+                        if ($tempValue === null || $tempValue === '') {
+                            continue;
                         }
+
+                        SteamerCookingCoreTemp::create([
+                            'uuid' => Str::uuid(),
+                            'detail_uuid' => $detail->uuid,
+                            'sequence' => $i + 1,
+                            'temp_value' => $tempValue,
+                        ]);
                     }
                 }
             }
@@ -592,10 +611,10 @@ class ReportSteamerCookingController extends Controller
         }
 
         return redirect()
-        ->route($report_steamer_cooking->is_audit ? 'report_steamer_cookings.audit' : 'report_steamer_cookings.index')
-        ->with('success', $report_steamer_cooking->is_audit
-            ? 'Data audit berhasil diperbarui.'
-            : 'Data berhasil diperbarui.');
+            ->route($report_steamer_cooking->is_audit ? 'report_steamer_cookings.audit' : 'report_steamer_cookings.index')
+            ->with('success', $report_steamer_cooking->is_audit
+                ? 'Data audit berhasil diperbarui.'
+                : 'Data berhasil diperbarui.');
     }
 
     public function destroy(ReportSteamerCooking $report_steamer_cooking)

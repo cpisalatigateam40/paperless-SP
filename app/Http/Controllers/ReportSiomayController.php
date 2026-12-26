@@ -8,7 +8,12 @@ use App\Models\RmSiomay;
 use App\Models\Product;
 use App\Models\RawMaterial;
 use App\Models\Area;
+use App\Models\ReportSteamerCooking;
 use App\Models\SteamerCookingDetail;
+use App\Models\DetailProcessProd;
+use App\Models\DetailPackagingVerif;
+use App\Models\DetailMdProduct;
+use App\Models\DetailFreezPackaging;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Auth;
@@ -474,94 +479,153 @@ class ReportSiomayController extends Controller
         return view('report_siomays.edit', compact('report', 'products', 'rawMaterials'));
     }
 
-    public function update(Request $request, $uuid)
-    {
-        $report = ReportSiomay::where('uuid', $uuid)->firstOrFail();
+public function update(Request $request, $uuid)
+{
+    $report = ReportSiomay::where('uuid', $uuid)->firstOrFail();
 
-        // produk tidak boleh diubah kalau sudah dipakai QM 10
+    // produk tidak boleh diubah kalau sudah dipakai QM 10
+    if (!$report->is_audit) {
+        $oldName = $report->product?->product_name;
+        $newName = Product::where('uuid', $request->product_uuid)->value('product_name');
+
+        if ($oldName !== $newName
+            && SteamerCookingDetail::usingSource('siomay', [$report->uuid])->exists()) {
+            return back()->withInput()->with('error',
+                'Produk tidak bisa diubah karena sudah dipakai di Verifikasi Pemasakan di Steamer (QM 10).');
+        }
+    }
+
+    DB::beginTransaction();
+    try {
+        $oldCode = $report->production_code;
+        $oldGram = $report->gramase;
+
+        $report->update([
+            'date' => $request->date,
+            'shift' => $request->shift,
+            'product_uuid' => $request->product_uuid,
+            'production_code' => $request->production_code,
+            'start_time' => $request->start_time,
+            'end_time' => $request->end_time,
+            'sensory' => $request->sensory,
+            'gramase' => $request->gramase,
+        ]);
+
         if (!$report->is_audit) {
-            $oldName = $report->product?->product_name;
-            $newName = Product::where('uuid', $request->product_uuid)->value('product_name');
+            $this->propagateToSteamer($report, $oldCode, $oldGram);
+        }
 
-            if ($oldName !== $newName
-                && SteamerCookingDetail::usingSource('siomay', [$report->uuid])->exists()) {
-                return back()->withInput()->with('error',
-                    'Produk tidak bisa diubah karena sudah dipakai di Verifikasi Pemasakan di Steamer (QM 10).');
+        // Hapus detail & raw material lama
+        foreach ($report->details as $d) {
+            $d->rawMaterials()->delete();
+            $d->delete();
+        }
+
+        foreach ($request->details ?? [] as $detail) {
+            $detailModel = $report->details()->create([
+                'uuid' => Str::uuid(),
+                'time' => $detail['time'] ?? null,
+                'process_step' => $detail['process_step'] ?? null,
+                'duration' => $detail['duration'] ?? null,
+                'pressure' => $detail['pressure'] ?? null,
+                'target_temperature' => $detail['target_temperature'] ?? null,
+                'actual_temperature' => $detail['actual_temperature'] ?? null,
+                'color' => $detail['color'] ?? null,
+                'aroma' => $detail['aroma'] ?? null,
+                'taste' => $detail['taste'] ?? null,
+                'texture' => $detail['texture'] ?? null,
+                'notes' => $detail['notes'] ?? null,
+                'mixing_paddle_on' => ($detail['mixing_paddle'] ?? null) === 'on',
+                'mixing_paddle_off' => ($detail['mixing_paddle'] ?? null) === 'off',
+            ]);
+
+            foreach ($detail['raw_materials'] ?? [] as $rm) {
+                if (!empty($rm['raw_material_uuid'])) {
+                    $detailModel->rawMaterials()->create([
+                        'uuid' => Str::uuid(),
+                        'raw_material_uuid' => $rm['raw_material_uuid'],
+                        'amount' => $rm['amount'] ?? null,
+                        'sensory' => $rm['sensory'] ?? null,
+                    ]);
+                }
             }
         }
 
-        DB::beginTransaction();
-        try {
+        DB::commit();
 
-            // Update header
-            $report->update([
-                'date' => $request->date,
-                'shift' => $request->shift,
-                'product_uuid' => $request->product_uuid,
-                'production_code' => $request->production_code,
-                'start_time' => $request->start_time,
-                'end_time' => $request->end_time,
-                'sensory' => $request->sensory,
-                'gramase' => $request->gramase,
-            ]);
-
-            if ($report->wasChanged('production_code')) {
-                SteamerCookingDetail::usingSource('siomay', [$report->uuid])
-                    ->update(['production_code' => $report->production_code]);
-            }
-
-            // Hapus detail & raw material lama
-            foreach ($report->details as $d) {
-                $d->rawMaterials()->delete();
-                $d->delete();
-            }
-
-            // Simpan detail & raw material baru
-            if ($request->has('details')) {
-                foreach ($request->details as $detail) {
-                    $detailModel = $report->details()->create([
-                        'uuid' => Str::uuid(),
-                        'time' => $detail['time'] ?? null,
-                        'process_step' => $detail['process_step'] ?? null,
-                        'duration' => $detail['duration'] ?? null,
-                        'pressure' => $detail['pressure'] ?? null,
-                        'target_temperature' => $detail['target_temperature'] ?? null,
-                        'actual_temperature' => $detail['actual_temperature'] ?? null,
-                        'color' => $detail['color'] ?? null,
-                        'aroma' => $detail['aroma'] ?? null,
-                        'taste' => $detail['taste'] ?? null,
-                        'texture' => $detail['texture'] ?? null,
-                        'notes' => $detail['notes'] ?? null,
-                        'mixing_paddle_on' => isset($detail['mixing_paddle']) && $detail['mixing_paddle'] === 'on',
-                        'mixing_paddle_off' => isset($detail['mixing_paddle']) && $detail['mixing_paddle'] === 'off',
-                    ]);
-
-                    if (isset($detail['raw_materials'])) {
-                        foreach ($detail['raw_materials'] as $rm) {
-                            if (!empty($rm['raw_material_uuid'])) {
-                                $detailModel->rawMaterials()->create([
-                                    'uuid' => Str::uuid(),
-                                    'raw_material_uuid' => $rm['raw_material_uuid'],
-                                    'amount' => $rm['amount'] ?? null,
-                                    'sensory' => $rm['sensory'] ?? null,
-                                ]);
-                            }
-                        }
-                    }
-                }
-            }
-
-            DB::commit();
-            return redirect()
+        return redirect()
             ->route($report->is_audit ? 'report_siomays.audit' : 'report_siomays.index')
             ->with('success', $report->is_audit
                 ? 'Data audit berhasil diperbarui.'
                 : 'Data berhasil diperbarui.');
-        } catch (\Exception $e) {
-            DB::rollBack();
-            return back()->with('error', 'Terjadi kesalahan: ' . $e->getMessage());
-        }
+    } catch (\Exception $e) {
+        DB::rollBack();
+        return back()->withInput()->with('error', 'Terjadi kesalahan: ' . $e->getMessage());
     }
+}
+
+private function propagateToSteamer(ReportSiomay $report, $oldCode, $oldGram): void
+{
+    $codeChanged = $report->wasChanged('production_code') && filled($report->production_code);
+    $gramChanged = $report->wasChanged('gramase') && filled($report->production_code);
+
+    if (!$codeChanged && !$gramChanged) return;
+
+    // baris detail QM 10 yang ter-link
+    if ($codeChanged) {
+        SteamerCookingDetail::usingSource('siomay', [$report->uuid])
+            ->update(['production_code' => $report->production_code]);
+    }
+
+    // header QM 10 (tidak ter-link, dicocokkan lewat kode, produk, tanggal)
+    $date = \Carbon\Carbon::parse($report->date);
+    $productName = Product::where('uuid', $report->product_uuid)->value('product_name');
+    $sameProduct = fn ($q) => $q->where('product_name', $productName);
+    $matchCode = $codeChanged ? $oldCode : $report->production_code;
+
+    if (blank($matchCode)) return;
+
+    // kode yang juga ada di QM 03 tidak disentuh (QM 03 diutamakan)
+    $usedByProcess = DetailProcessProd::where('production_code', $matchCode)
+        ->whereHas('product', $sameProduct)
+        ->whereHas('report', fn ($q) => $q->where('is_audit', false)
+            ->whereBetween('date', [$date->copy()->subDay()->toDateString(), $date->copy()->addDay()->toDateString()]))
+        ->exists();
+
+    if ($usedByProcess) return;
+
+    $steamers = ReportSteamerCooking::where('is_audit', false)
+        ->where('product_code_range', $matchCode)
+        ->whereBetween('date', [$date->toDateString(), $date->copy()->addDay()->toDateString()])
+        ->whereHas('product', $sameProduct)
+        ->get();
+
+    foreach ($steamers as $steamer) {
+        // gramase yang diisi manual (beda dari sumber lama) tidak ditimpa
+        $updateGram = $gramChanged && $steamer->gramase == $oldGram;
+
+        $data = [];
+        if ($codeChanged) $data['product_code_range'] = $report->production_code;
+        if ($updateGram) $data['gramase'] = $report->gramase;
+
+        if ($data) $steamer->update($data);
+        if (!$updateGram) continue;
+
+        $gram = ['gramase' => $report->gramase];
+        $detailUuids = SteamerCookingDetail::whereIn('batch_uuid', $steamer->batches()->pluck('uuid'))
+            ->pluck('uuid')->all();
+
+        $pack = DetailPackagingVerif::usingSource('steamer', $detailUuids);
+        $packUuids = (clone $pack)->pluck('uuid')->all();
+        $pack->update($gram);
+
+        $md = DetailMdProduct::usingSource('packaging_verif', $packUuids);
+        $mdUuids = (clone $md)->pluck('uuid')->all();
+        $md->update($gram);
+
+        DetailFreezPackaging::usingSource('md_product', $mdUuids)->update($gram);
+    }
+}
 
     public function exportExcel(Request $request)
     {

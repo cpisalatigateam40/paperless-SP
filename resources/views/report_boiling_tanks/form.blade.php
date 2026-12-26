@@ -7,6 +7,10 @@
     ['label' => 'Tambah/Edit Data', 'url' => null],
 ]" />
 
+@if ($errors->any())
+    <div class="alert alert-danger">{{ $errors->first() }}</div>
+@endif
+
 <form action="{{ $isEdit ? route('report_boiling_tanks.update', $report->uuid) : route('report_boiling_tanks.store') }}"
       method="POST" id="boilingTankForm">
     @csrf
@@ -49,8 +53,13 @@
             </div>
             <div class="col-md-6 mb-3">
                 <label class="form-label">Gramasi (gr)</label>
-                <input type="number" step="0.01" name="gramasi" class="form-control"
-                       value="{{ old('gramasi', $report->gramasi ?? '') }}" placeholder="mis: 500">
+                @php $gram = old('gramasi', $report->gramasi ?? ''); @endphp
+                <select name="gramasi" id="gramasi" class="form-control">
+                    <option value=""></option>
+                    @if ($gram !== '' && $gram !== null)
+                        <option value="{{ (float) $gram }}" selected>{{ (float) $gram }}</option>
+                    @endif
+                </select>
             </div>
         </div>
 
@@ -134,9 +143,28 @@ function fillSelect($sel, linked) {
     });
 }
 
+function setGramasi(value) {
+    const $g = $('#gramasi');
+    value = String(value);
+    if (value && !$g.find('option').filter((i, o) => o.value === value).length) {
+        $g.append(new Option(value, value));
+    }
+    $g.val(value).trigger('change.select2');
+}
+
+function fillGramOptions() {
+    const $g = $('#gramasi');
+    const current = String($g.val() || '');
+    $g.find('option:not(:selected)').filter((i, o) => o.value !== '').remove();
+    [...new Set(codeRows.map(r => r.gramase).filter(v => v != null))]
+        .filter(v => String(v) !== current)
+        .forEach(v => $g.append(new Option(v, v)));
+}
+
 function refreshCodes() {
     fillSelect($('#headerCode'), false);
     $('.detail-kode-produksi').each(function () { fillSelect($(this), true); });
+    fillGramOptions();
 }
 
 function loadCodes() {
@@ -164,10 +192,25 @@ $(function () {
 
     new MutationObserver(initCodeSelects)
         .observe(document.getElementById('detailListContainer'), { childList: true });
+
+    $('#gramasi').select2({
+        tags: true, allowClear: true, width: '100%', placeholder: 'Gramasi (gr)',
+        createTag: p => {
+            const t = $.trim(p.term);
+            return /^\d+(\.\d+)?$/.test(t) ? { id: t, text: t } : null;
+        }
+    });
+});
+
+// hanya Kode Produk header yang mengisi gramasi
+$('#headerCode').on('change', function () {
+    const row = codeRows.find(r => r.text === this.value);
+    setGramasi(row && row.gramase != null ? row.gramase : '');
 });
 
 $('#productSelect').on('change', function () {
     $('#headerCode, .detail-kode-produksi').val('').trigger('change.select2');
+    setGramasi('');
     loadCodes();
 });
 

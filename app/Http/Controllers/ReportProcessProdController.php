@@ -22,6 +22,12 @@ use App\Models\ProcessSensoric;
 use App\Models\ProcessEmulsifying;
 use App\Models\ProcessTumbling;
 use App\Models\ProcessAging;
+use App\Models\DetailFreezPackaging;
+use App\Models\DetailMdProduct;
+use App\Models\DetailPackagingVerif;
+use App\Models\DetailSmokeHouse;
+use App\Models\ReportSteamerCooking;
+use App\Models\ReportBoilingTank;
 use Illuminate\Support\Facades\DB;
 use Barryvdh\DomPDF\Facade\Pdf;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
@@ -803,6 +809,7 @@ class ReportProcessProdController extends Controller
 
         $detail = $report->detail->first();
         if ($detail) {
+            $oldCode = $detail->production_code;
             $detail->update([
                 'product_uuid' => $request->product_uuid,
                 'formula_uuid' => $request->formula_uuid,
@@ -822,6 +829,22 @@ class ReportProcessProdController extends Controller
             ]);
 
             if ($detail->wasChanged('production_code')) {
+                if (!$report->is_audit && filled($oldCode)) {
+                    $date = \Carbon\Carbon::parse($report->date);
+                    $productName = Product::where('uuid', $detail->product_uuid)->value('product_name');
+
+                    ReportBoilingTank::where('is_audit', false)
+                        ->where('product_code', $oldCode)
+                        ->whereBetween('date', [$date->toDateString(), $date->copy()->addDay()->toDateString()])
+                        ->whereHas('product', fn ($q) => $q->where('product_name', $productName))
+                        ->update(['product_code' => $detail->production_code]);
+
+                    ReportSteamerCooking::where('is_audit', false)
+                        ->where('product_code_range', $oldCode)
+                        ->whereBetween('date', [$date->toDateString(), $date->copy()->addDay()->toDateString()])
+                        ->whereHas('product', fn ($q) => $q->where('product_name', $productName))
+                        ->update(['product_code_range' => $detail->production_code]);
+                }
                 DetailWeightStuffer::usingSource('process_prod', [$detail->uuid])
                     ->update(['production_code' => $detail->production_code]);
 
@@ -830,6 +853,28 @@ class ReportProcessProdController extends Controller
 
                 SteamerCookingDetail::usingSource('process_prod', [$detail->uuid])
                     ->update(['production_code' => $detail->production_code]);
+            }
+
+            if ($detail->wasChanged('gramase')) {
+                $data = ['gramase' => $detail->gramase];
+
+                $stuff = DetailWeightStuffer::usingSource('process_prod', [$detail->uuid]);
+                $stuffUuids = (clone $stuff)->pluck('uuid')->all();
+                $stuff->update($data);
+
+                $smoke = DetailSmokeHouse::usingSource('stuffer', $stuffUuids);
+                $smokeUuids = (clone $smoke)->pluck('uuid')->all();
+                $smoke->update($data);
+
+                $pack = DetailPackagingVerif::usingSource('smoke_house', $smokeUuids);
+                $packUuids = (clone $pack)->pluck('uuid')->all();
+                $pack->update($data);
+
+                $md = DetailMdProduct::usingSource('packaging_verif', $packUuids);
+                $mdUuids = (clone $md)->pluck('uuid')->all();
+                $md->update($data);
+
+                DetailFreezPackaging::usingSource('md_product', $mdUuids)->update($data);
             }
 
             $submittedUuids = $request->formulation_uuids ?? [];

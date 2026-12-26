@@ -193,6 +193,24 @@ document.addEventListener("DOMContentLoaded", function() {
 const codeUrl = @json(route('report_steamer_cookings.prod_code_options'));
 let codeRows = [];
 
+function setGramasi(value) {
+    const $g = $('#gramasi');
+    value = String(value);
+    if (value && !$g.find('option').filter((i, o) => o.value === value).length) {
+        $g.append(new Option(value, value));
+    }
+    $g.val(value).trigger('change.select2');
+}
+
+function fillGramOptions() {
+    const $g = $('#gramasi');
+    const current = String($g.val() || '');
+    $g.find('option:not(:selected)').filter((i, o) => o.value !== '').remove();
+    [...new Set(codeRows.map(r => r.gramase).filter(v => v != null))]
+        .filter(v => String(v) !== current)
+        .forEach(v => $g.append(new Option(v, v)));
+}
+
 function fillSelect($sel, linked) {
     $sel.find('option:not(:selected)').filter((i, o) => o.value !== '').remove();
 
@@ -209,6 +227,7 @@ function fillSelect($sel, linked) {
 function refreshCodes() {
     fillSelect($('#headerCode'), false);
     $('.detail-kode-produksi').each(function () { fillSelect($(this), true); });
+    fillGramOptions();
 }
 
 function loadCodes() {
@@ -247,9 +266,23 @@ $(function () {
         if (now !== lastProduct) {
             $('#headerCode, .detail-kode-produksi').val('').trigger('change.select2');
             lastProduct = now;
+            setGramasi('');
         }
 
         loadCodes();
+    });
+
+    $('#gramasi').select2({
+        tags: true, allowClear: true, width: '100%', placeholder: 'Gramasi (gr)',
+        createTag: p => {
+            const t = $.trim(p.term);
+            return /^\d+(\.\d+)?$/.test(t) ? { id: t, text: t } : null;
+        }
+    });
+
+    $('#headerCode').on('change', function () {
+        const row = codeRows.find(r => r.text === this.value);
+        setGramasi(row && row.gramase != null ? row.gramase : '');
     });
 
     $('input[name="date"]').on('change', loadCodes);

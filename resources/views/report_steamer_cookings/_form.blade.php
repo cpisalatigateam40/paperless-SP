@@ -94,8 +94,13 @@
     </div>
     <div class="col-md-6">
         <label>Gramasi</label>
-        <input type="number" step="0.01" name="gramase" class="form-control"
-            value="{{ old('gramase', $isEdit ? $report->gramase : '') }}" placeholder="mis: 250">
+        @php $gram = old('gramase', $isEdit ? $report->gramase : ''); @endphp
+        <select name="gramase" id="gramasi" class="form-control">
+            <option value=""></option>
+            @if ($gram !== '' && $gram !== null)
+                <option value="{{ (float) $gram }}" selected>{{ (float) $gram }}</option>
+            @endif
+        </select>
     </div>
 </div>
 
