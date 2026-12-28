@@ -83,7 +83,7 @@ $isAudit = Request::is([
 ]);
 
 // Auditor: link report diarahkan ke halaman audit (xxx.audit) kalau route-nya ada
-$isAuditor = auth()->user()?->hasRole('auditor') ?? false;
+$isAuditor = (bool) session('is_auditor');
 
 // Mode audit: halaman index audit, edit dengan ?audit=1, atau halaman yang menampilkan <x-audit-banner>
 // Role auditor tidak memakai tema ungu
