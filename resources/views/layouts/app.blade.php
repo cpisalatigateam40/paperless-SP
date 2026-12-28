@@ -345,6 +345,13 @@
     .badge {
         color: white !important;
     }
+
+    /* sembunyikan semua tombol, kecuali detail, PDF, dan form pencarian */
+    body.is-auditor #content .card .btn:not(.toggle-detail):not([href*="export-pdf"]):not(form[method="GET" i] .btn),
+    /* sembunyikan badge Audit */
+    body.is-auditor #content td .badge.bg-info {
+        display: none !important;
+    }
     </style>
 
 
@@ -354,7 +361,7 @@
     @stack('styles')
 </head>
 
-<body>
+<body id="page-top" class="{{ session('is_auditor') ? 'is-auditor' : '' }}">
     <div id="wrapper">
         @include('partials.sidebar')
 
