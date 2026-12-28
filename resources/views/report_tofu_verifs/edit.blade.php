@@ -251,7 +251,7 @@ $(function () {
 $('input[name="date"]').on('change', loadCodes);
 
 $(document).on('change', 'select.production-code', function () {
-    const match = $(this).find(':selected').text().match(/[A-Z]{2}\d{2}/i);
+    const match = $(this).find(':selected').text().replace(/\s/g, '').match(/[A-Z]{2}\d{2}/i);
     const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
     $(this).closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
 });

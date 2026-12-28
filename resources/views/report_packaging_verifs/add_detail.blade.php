@@ -46,8 +46,11 @@
                                 </select>
                             </td>
                             <td>
-                                <input type="text" name="details[0][production_code]" class="form-control"
-                                    placeholder="Masukkan production code">
+                                <input type="text" name="details[0][production_code]" class="form-control production-code"
+                                autocomplete="off"
+                                placeholder="Contoh: QK 27 801 AZ P"
+                                pattern="[A-Z][A-L] (0[1-9]|[12][0-9]|3[01]) [0-9A-HO][0-9]{2} [A-Z0-9]{2} [A-Z0-9]"
+                                title="Format: YM DD LNN XZ P, contoh QK 27 801 AZ P">
                             </td>
                         </tr>
                     </tbody>
@@ -666,6 +669,30 @@ $('.select2-product').on('change', function () {
     loadGramase(this.closest('tr').querySelector('.gramase-select'), 'reset');
 });
 
+});
+
+function formatProdCode(value) {
+    const raw = value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+
+    return [raw.slice(0, 2), raw.slice(2, 4), raw.slice(4, 7), raw.slice(7, 9), raw.slice(9)]
+        .filter(Boolean)
+        .join(' ');
+}
+
+document.addEventListener('input', function (e) {
+    if (!e.target.classList.contains('production-code')) return;
+
+    const input = e.target;
+    const before = input.value.slice(0, input.selectionStart).replace(/[^A-Za-z0-9]/g, '').length;
+    input.value = formatProdCode(input.value);
+
+    // pertahankan posisi kursor saat mengedit di tengah
+    let pos = 0, count = 0;
+    while (pos < input.value.length && count < before) {
+        if (input.value[pos] !== ' ') count++;
+        pos++;
+    }
+    input.setSelectionRange(pos, pos);
 });
 </script>
 @endsection

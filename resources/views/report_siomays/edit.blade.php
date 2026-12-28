@@ -65,8 +65,12 @@
                     </div>
                     <div class="col-md-6">
                         <label class="form-label">Kode Produksi</label>
-                        <input type="text" name="production_code" class="form-control"
-                            value="{{ old('production_code', $report->production_code) }}">
+                        <input type="text" name="production_code" class="form-control production-code"
+                        value="{{ old('production_code', $report->production_code) }}"
+                        autocomplete="off"
+                        placeholder="Contoh: QK 27 801 AZ P"
+                        pattern="[A-Z][A-L] (0[1-9]|[12][0-9]|3[01]) [0-9A-HO][0-9]{2} [A-Z0-9]{2} [A-Z0-9]"
+                        title="Format: YM DD LNN XZ P, contoh QK 27 801 AZ P">
                     </div>
                 </div>
 
@@ -274,41 +278,34 @@
 </div>
 
 <script>
-let rmIndex = {{ $detail->rawMaterials->count() }};
+function formatProdCode(value) {
+    const raw = value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
 
-function addRawMaterial() {
-    let wrapper = document.getElementById('raw-materials-wrapper');
-    let html = `
-        <div class="row mb-2 raw-material-item">
-            <div class="col-md-4">
-                <select name="details[0][raw_materials][${rmIndex}][raw_material_uuid]" class="form-control" required>
-                    <option value="">-- pilih bahan baku --</option>
-                    @foreach($rawMaterials as $rm)
-                        <option value="{{ $rm->uuid }}">{{ $rm->material_name }}</option>
-                    @endforeach
-                </select>
-            </div>
-            <div class="col-md-4">
-                <input type="number" step="0.01" name="details[0][raw_materials][${rmIndex}][amount]" class="form-control"
-                       placeholder="Berat (kg)">
-            </div>
-            <div class="col-md-4">
-                <label class="form-label d-block">Sensory</label>
-                <div class="form-check form-check-inline">
-                    <input type="radio" name="details[0][raw_materials][${rmIndex}][sensory]" value="OK"
-                        class="form-check-input" id="rm_sensory_ok_${rmIndex}" required checked>
-                    <label class="form-check-label" for="rm_sensory_ok_${rmIndex}">OK</label>
-                </div>
-                <div class="form-check form-check-inline">
-                    <input type="radio" name="details[0][raw_materials][${rmIndex}][sensory]" value="Tidak OK"
-                        class="form-check-input" id="rm_sensory_x_${rmIndex}" required>
-                    <label class="form-check-label" for="rm_sensory_x_${rmIndex}">Tidak OK</label>
-                </div>
-            </div>
-        </div>
-        `;
-    wrapper.insertAdjacentHTML('beforeend', html);
-    rmIndex++;
+    return [raw.slice(0, 2), raw.slice(2, 4), raw.slice(4, 7), raw.slice(7, 9), raw.slice(9)]
+        .filter(Boolean)
+        .join(' ');
 }
+
+document.addEventListener('input', function (e) {
+    if (!e.target.classList.contains('production-code')) return;
+
+    const input = e.target;
+    const before = input.value.slice(0, input.selectionStart).replace(/[^A-Za-z0-9]/g, '').length;
+    input.value = formatProdCode(input.value);
+
+    let pos = 0, count = 0;
+    while (pos < input.value.length && count < before) {
+        if (input.value[pos] !== ' ') count++;
+        pos++;
+    }
+    input.setSelectionRange(pos, pos);
+});
+
+// rapikan data lama yang belum berspasi, hanya jika pas 10 karakter
+document.querySelectorAll('.production-code').forEach(input => {
+    if (input.value.replace(/[^A-Za-z0-9]/g, '').length === 10) {
+        input.value = formatProdCode(input.value);
+    }
+});
 </script>
 @endsection

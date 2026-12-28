@@ -484,7 +484,7 @@ function initCodeSelect($code) {
 }
 
 function fillBestBefore($code) {
-    const match = $code.find(':selected').text().match(/[A-Z]{2}\d{2}/i);
+    const match = $code.find(':selected').text().replace(/\s/g, '').match(/[A-Z]{2}\d{2}/i);
     const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : null;
     $code.closest('.detail-row').find('.best-before').val(result ? result.expiration_date : '');
 }

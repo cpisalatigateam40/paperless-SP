@@ -90,11 +90,13 @@
                             </td>
                             <td>
                                 <input type="text"
-                                    name="details[{{ $i }}][production_code]"
-                                    class="form-control"
-                                    placeholder="Masukkan production code"
-                                    value="{{ $detail->production_code }}"
-                                    required>
+                                name="details[{{ $i }}][production_code]"
+                                class="form-control production-code"
+                                autocomplete="off"
+                                value="{{ $detail->production_code }}"
+                                placeholder="Contoh: QK 27 801 AZ P"
+                                title="Format: YM DD LNN XZ P, contoh QK 27 801 AZ P"
+                                required>
                             </td>
                         </tr>
                     </tbody>
@@ -459,59 +461,24 @@
 <script>
 document.addEventListener('DOMContentLoaded', function() {
 
-    // ===== Rata-rata Panjang Pcs =====
-    const actualLongInputs = document.querySelectorAll('.actual-input');
-    const avgLongInput = document.getElementById('avg-long-pcs');
+    document.addEventListener('input', function (e) {
+        const map = {
+            'actual-input': 'avg_long_pcs',
+            'actual-input-wpcs': 'avg_weight_pcs',
+            'actual-input-w': 'avg_weight',
+        };
+        const cls = Object.keys(map).find(c => e.target.classList.contains(c));
+        if (!cls) return;
 
-    function calcAvgLong() {
-        let sum = 0,
-            count = 0;
-        actualLongInputs.forEach(i => {
-            const v = parseFloat(i.value);
-            if (!isNaN(v)) {
-                sum += v;
-                count++;
-            }
-        });
-        avgLongInput.value = count > 0 ? (sum / count).toFixed(2) : '';
-    }
-    actualLongInputs.forEach(i => i.addEventListener('input', calcAvgLong));
+        const item = e.target.closest('.detail-item');
+        const values = [...item.querySelectorAll('.' + cls)]
+            .map(i => parseFloat(i.value))
+            .filter(v => !isNaN(v));
 
-    // ===== Rata-rata Berat Pcs =====
-    const actualWpcsInputs = document.querySelectorAll('.actual-input-wpcs');
-    const avgWpcsInput = document.getElementById('avg-weight-pcs');
-
-    function calcAvgWpcs() {
-        let sum = 0,
-            count = 0;
-        actualWpcsInputs.forEach(i => {
-            const v = parseFloat(i.value);
-            if (!isNaN(v)) {
-                sum += v;
-                count++;
-            }
-        });
-        avgWpcsInput.value = count > 0 ? (sum / count).toFixed(2) : '';
-    }
-    actualWpcsInputs.forEach(i => i.addEventListener('input', calcAvgWpcs));
-
-    // ===== Rata-rata Berat Pack =====
-    const actualWInputs = document.querySelectorAll('.actual-input-w');
-    const avgWInput = document.getElementById('avg-weight');
-
-    function calcAvgW() {
-        let sum = 0,
-            count = 0;
-        actualWInputs.forEach(i => {
-            const v = parseFloat(i.value);
-            if (!isNaN(v)) {
-                sum += v;
-                count++;
-            }
-        });
-        avgWInput.value = count > 0 ? (sum / count).toFixed(2) : '';
-    }
-    actualWInputs.forEach(i => i.addEventListener('input', calcAvgW));
+        item.querySelector(`[name$="[${map[cls]}]"]`).value = values.length
+            ? (values.reduce((a, b) => a + b, 0) / values.length).toFixed(2)
+            : '';
+    });
 
     // ===== Compress & Validasi Upload File =====
     const MAX_SIZE_MB = 2;
@@ -895,6 +862,32 @@ document.addEventListener('click', function (e) {
     } else if (confirm(message)) {
         removeItem();
     }
+});
+
+const PROD_CODE_PATTERN = '[A-Z][A-L] (0[1-9]|[12][0-9]|3[01]) [0-9A-HO][0-9]{2} [A-Z0-9]{2} [A-Z0-9]';
+
+function formatProdCode(value) {
+    const raw = value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+
+    return [raw.slice(0, 2), raw.slice(2, 4), raw.slice(4, 7), raw.slice(7, 9), raw.slice(9)]
+        .filter(Boolean)
+        .join(' ');
+}
+
+document.addEventListener('input', function (e) {
+    if (!e.target.classList.contains('production-code')) return;
+
+    const input = e.target;
+    const before = input.value.slice(0, input.selectionStart).replace(/[^A-Za-z0-9]/g, '').length;
+    input.value = formatProdCode(input.value);
+    input.setAttribute('pattern', PROD_CODE_PATTERN); // wajib hanya untuk kode yang diubah
+
+    let pos = 0, count = 0;
+    while (pos < input.value.length && count < before) {
+        if (input.value[pos] !== ' ') count++;
+        pos++;
+    }
+    input.setSelectionRange(pos, pos);
 });
 </script>
 @endsection

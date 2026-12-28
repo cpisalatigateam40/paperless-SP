@@ -433,9 +433,11 @@ function pairSelects(i, from) {
 }
 
 function fillBestBefore($code) {
-    const match = $code.find(':selected').text().match(/[A-Z]{2}\d{2}/i);
+    const match = $code.find(':selected').text().replace(/\s/g, '').match(/[A-Z]{2}\d{2}/i);
     const result = match ? calculateExpirationDate(match[0].toUpperCase(), 24) : '';
-    $code.closest('.detail-row').find('.best-before').val(result);
+    const value = typeof result === 'string' ? result : (result?.expiration_date ?? '');
+
+    $code.closest('.detail-row').find('.best-before').val(value);
 }
 
 function loadCodes(i, keep) {
@@ -471,6 +473,10 @@ function loadCodes(i, keep) {
         $code.data('src', src);
         setSelect($code, kCode.v, kCode.t);
         setSelect($gram, kGram.v, kGram.t);
+
+        if (keep && !$code.closest('.detail-row').find('.best-before').val()) {
+            fillBestBefore($code);
+        }
 
         if (!keep && rows.length === 1) {
             setSelect($code, rows[0].value);
