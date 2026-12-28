@@ -119,7 +119,7 @@
                                     </td>
                                     <td>{{ $report->ketidaksesuaian > 0 ? 'Ada' : '-' }}</td>
                                     <td>{{ $report->created_by }} <br>
-                                        @if($report->is_audit)
+                                        @if($report->is_audit && !auth()->user()?->hasRole('auditor'))
                                             <span class="badge bg-info" style="color: white;">Audit</span>
                                         @endif
                                     </td>

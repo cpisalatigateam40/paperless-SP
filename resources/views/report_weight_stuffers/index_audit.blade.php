@@ -119,9 +119,9 @@
                             <td>{{ $report->created_at->format('H:i') }}</td>
                             <td>{{ $report->area->name ?? '-' }}</td>
                             <td>{{ $report->created_by }} <br>
-                                @if($report->is_audit)
-                                    <span class="badge bg-info" style="color: white;">Audit</span>
-                                @endif
+                                @if($report->is_audit && !auth()->user()?->hasRole('auditor'))
+                                            <span class="badge bg-info" style="color: white;">Audit</span>
+                                        @endif
                             </td>
                             <td>
                                 <div class="d-flex" style="gap: .2rem;">

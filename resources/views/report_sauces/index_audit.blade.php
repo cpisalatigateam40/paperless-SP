@@ -113,9 +113,9 @@
                             <td>{{ $r->production_code ?? '-' }}</td>
                             <td>{{ $totalKetidaksesuaian > 0 ? 'Ada' : '-' }}</td>
                             <td>{{ $r->created_by }} <br>
-                                @if($r->is_audit)
-                                    <span class="badge bg-info" style="color: white;">Audit</span>
-                                @endif
+                                @if($r->is_audit && !auth()->user()?->hasRole('auditor'))
+                                            <span class="badge bg-info" style="color: white;">Audit</span>
+                                        @endif
                             </td>
                             <td >
                                 @php
