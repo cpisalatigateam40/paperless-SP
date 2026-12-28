@@ -126,9 +126,9 @@
                             <td>{{ $count > 0 ? 'Ada' : '-' }}</td>
                             <td>{{ $report->notes }}</td>
                             <td>{{ $report->created_by }} <br>
-                                @if($report->is_audit)
-                                    <span class="badge bg-info" style="color: white;">Audit</span>
-                                @endif
+                                @if($report->is_audit && !auth()->user()?->hasRole('auditor'))
+                                            <span class="badge bg-info" style="color: white;">Audit</span>
+                                        @endif
                             </td>
                             <td>
                                 @php

@@ -92,9 +92,9 @@
                                 </span>
                             </td>
                             <td class="align-middle">{{ $header->created_by }} <br>
-                                @if($header->is_audit)
-                                    <span class="badge bg-info" style="color: white;">Audit</span>
-                                @endif
+                                @if($header->is_audit && !auth()->user()?->hasRole('auditor'))
+                                            <span class="badge bg-info" style="color: white;">Audit</span>
+                                        @endif
                             </td>
                             <td>
                                 @php

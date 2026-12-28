@@ -93,6 +93,9 @@ $auditMode = ! $isAuditor && (
     || (bool) \Illuminate\Support\Facades\View::shared('auditMode', false)
 );
 
+// Tema ungu: role auditor ATAU sedang di mode audit
+$purpleTheme = $isAuditor || $auditMode;
+
 // Link report ke halaman audit jika user auditor ATAU sedang di mode audit
 $goAudit = $isAuditor || $auditMode;
 
@@ -127,6 +130,12 @@ $reportLink = function (string $indexRoute) use ($goAudit) {
     background: white;
     border: 1px solid #ddd;
     border-radius: 0.25rem;
+}
+
+.sidebar-logo {
+    max-width: 80%;
+    max-height: 3rem;
+    object-fit: contain;
 }
 
 /* ===== Mode audit: sidebar ungu ===== */
@@ -182,16 +191,21 @@ body.audit-mode-page .table-bordered th {
 </style>
 
 <!-- Sidebar -->
-<ul class="navbar-nav bg-primary sidebar sidebar-dark accordion {{ $auditMode ? 'audit-mode' : '' }}" id="accordionSidebar">
+<ul class="navbar-nav bg-primary sidebar sidebar-dark accordion {{ $purpleTheme ? 'audit-mode' : '' }}" id="accordionSidebar">
 
-    <a class="sidebar-brand d-flex align-items-center justify-content-center" href="dashboard">
-        <div class="sidebar-brand-text mx-3">
-            @if ($auditMode)
-                <i class="fas fa-user-shield mr-1"></i> Mode Audit
-            @else
-                Paperless SP
-            @endif
-        </div>
+    <a class="sidebar-brand d-flex align-items-center justify-content-center" href="{{ url('/dashboard') }}">
+        @if ($isAuditor)
+            <img src="{{ asset('storage/image/logo.png') }}" alt="Logo" class="sidebar-logo">
+            <div class="sidebar-brand-text ml-2">Paperless SP</div>
+        @else
+            <div class="sidebar-brand-text mx-3">
+                @if ($auditMode)
+                    <i class="fas fa-user-shield mr-1"></i> Mode Audit
+                @else
+                    Paperless SP
+                @endif
+            </div>
+        @endif
     </a>
 
     <hr class="sidebar-divider my-0">
@@ -630,7 +644,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
 
-    @if ($auditMode)
+    @if ($purpleTheme)
         document.body.classList.add('audit-mode-page');
     @endif
 });
