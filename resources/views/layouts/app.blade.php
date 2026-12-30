@@ -347,9 +347,14 @@
     }
 
     /* sembunyikan semua tombol, kecuali detail, PDF, dan form pencarian */
-    body.is-auditor #content .card .btn:not(.toggle-detail):not([href*="export-pdf"]):not(form[method="GET" i] .btn),
+    body.is-auditor #content .card .btn:not(:has(.fa-eye, .fa-eye-slash, .fa-file-pdf)):not(form[method="GET" i] .btn):not(.keep) {
+        display: none !important;
+    }
     /* sembunyikan badge Audit */
     body.is-auditor #content td .badge.bg-info {
+        display: none !important;
+    }
+    body.is-auditor .audit-banner {
         display: none !important;
     }
     </style>

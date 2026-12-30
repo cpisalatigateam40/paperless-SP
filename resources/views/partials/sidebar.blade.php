@@ -217,7 +217,7 @@ body.audit-mode-page .table-bordered th {
     </li>
 
     <hr class="sidebar-divider">
-
+@unless($isAuditor)
     <div class="sidebar-heading">
         Database
     </div>
@@ -295,6 +295,8 @@ body.audit-mode-page .table-bordered th {
 
     <!-- Divider -->
     <hr class="sidebar-divider">
+
+@endunless
 
     <div class="p-2 mb-3">
         <div class="input-group input-group-sm">
