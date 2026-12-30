@@ -566,6 +566,7 @@ body.audit-mode-page .table-bordered th {
         </div>
     </li>
 
+@unless($isAuditor)
     @hasanyrole('admin|superadmin|Produksi|SPV QC|auditor')
     <li class="nav-item {{ $isAudit ? 'active' : '' }}">
         <a class="nav-link collapsed" href="#" data-toggle="collapse" data-target="#collapsePagesaudit"
@@ -584,6 +585,7 @@ body.audit-mode-page .table-bordered th {
         </div>
     </li>
     @endhasanyrole
+@endunless
 
     @hasanyrole('admin|superadmin|Produksi|SPV QC|auditor')
     <li class="nav-item {{ Request::is('traceability*') ? 'active' : '' }}">
